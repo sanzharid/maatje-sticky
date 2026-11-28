@@ -30,6 +30,7 @@ struct AppEntry {
 };
 
 constexpr AppEntry kAppEntries[] = {
+    {AppId::Maatje, StrId::STR_MAATJE_TITLE, UIIcon::Achievements, &ActivityManager::goToMaatje},
     {AppId::Library, StrId::STR_LIBRARY, UIIcon::Library, &ActivityManager::goToLibrary},
     {AppId::FileTransfer, StrId::STR_FILE_TRANSFER, UIIcon::Transfer, &ActivityManager::goToFileTransfer},
     {AppId::OpdsBrowser, StrId::STR_OPDS_BROWSER, UIIcon::Opds, &ActivityManager::goToBrowser},

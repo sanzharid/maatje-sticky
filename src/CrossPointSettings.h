@@ -239,7 +239,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   enum AI_BUTTON_CLICK { AI_CLICK_CONFIRM = 0, AI_CLICK_LOCK = 1, AI_CLICK_SLEEP = 2, AI_BUTTON_CLICK_COUNT };
 
   // Long power/AI button hold actions (persisted by index; append only)
-  enum AI_BUTTON_HOLD { AI_HOLD_SLEEP = 0, AI_HOLD_HERMES = 1, AI_BUTTON_HOLD_COUNT };
+  enum AI_BUTTON_HOLD { AI_HOLD_SLEEP = 0, AI_HOLD_HERMES = 1, AI_HOLD_MAATJE = 2, AI_BUTTON_HOLD_COUNT };
 
   // Short power button press actions. Touch boards get PWR_CONFIRM in place of
   // CREATE_CLIPPING; touch boards without a home key also get the reader
@@ -704,7 +704,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   SdFontIdResolver sdFontIdResolver = nullptr;
   void* sdFontResolverCtx = nullptr;
 
-  bool holdToTalk() const { return HERMES_HAS_MIC && aiButtonHold == AI_HOLD_HERMES; }
+  bool holdToTalk() const {
+    return HERMES_HAS_MIC && (aiButtonHold == AI_HOLD_HERMES || aiButtonHold == AI_HOLD_MAATJE);
+  }
   // Short clicks of the shared OK/power key are reported as POWER (not
   // CONFIRM) whenever the click has its own action.
   bool sharedClickEmitsPower() const {

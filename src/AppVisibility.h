@@ -28,7 +28,8 @@ enum class AppId : uint8_t {
   SystemMonitor = 19,
   Library = 20,  // upstream uses 17, which this fork already gave to Hermes
   AppLab = 21,
-  Count = 22,
+  Maatje = 22,
+  Count = 23,
 };
 
 constexpr uint32_t appBit(const AppId id) { return uint32_t{1} << static_cast<uint8_t>(id); }

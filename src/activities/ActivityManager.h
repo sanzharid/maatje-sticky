@@ -145,11 +145,14 @@ class ActivityManager {
   void goToCalculator();
   void goToHermes();
   void goToAppLab();
+  void goToMaatje();
   void goToS3xy();
   void goToSystemMonitor();
   // AI-button push-to-talk: starts listening in the open Hermes chat, or opens
   // one on top of the current screen (Back returns there).
   void goToHermesPushToTalk();
+  // Same for Maatje (Settings > AI button: hold = Maatje).
+  void goToMaatjePushToTalk();
   // Pushes the lock screen at the start of the next loop (safe from main.cpp
   // and during boot, when a Replace may still be pending).
   void requestLock();

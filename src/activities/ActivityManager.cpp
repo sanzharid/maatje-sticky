@@ -24,6 +24,7 @@
 #include "apps/calculator/CalculatorActivity.h"
 #include "apps/gomoku/GomokuMenuActivity.h"
 #include "apps/hermes/HermesChatActivity.h"
+#include "apps/maatje/MaatjeActivity.h"
 #include "apps/minesweeper/MinesweeperMenuActivity.h"
 #include "apps/reading-stats/ReadingStatsActivity.h"
 #include "apps/reading-stats/ReadingStatsMenuActivity.h"
@@ -689,6 +690,28 @@ void ActivityManager::goToCalculator() { replaceActivityWith<CalculatorActivity>
 void ActivityManager::goToHermes() { replaceActivityWith<HermesChatActivity>(); }
 
 void ActivityManager::goToAppLab() { replaceActivityWith<AppLabActivity>(); }
+
+void ActivityManager::goToMaatje() { replaceActivityWith<MaatjeActivity>(); }
+
+void ActivityManager::goToMaatjePushToTalk() {
+  if (pendingAction.load() != PendingAction::None || isLocked()) return;
+  if (currentActivity && currentActivity->name == S3xyActivity::kName) return;  // keep the car link radio-only
+  if (currentActivity && currentActivity->name == MaatjeActivity::kName) {
+    static_cast<MaatjeActivity*>(currentActivity.get())->beginPushToTalk();
+    return;
+  }
+  // A child of an open Maatje (keyboard, Wi-Fi) is on top: don't nest a second one.
+  if (std::any_of(stackActivities.begin(), stackActivities.end(),
+                  [](const auto& activity) { return activity->name == MaatjeActivity::kName; })) {
+    return;
+  }
+  auto maatje = makeUniqueNoThrow<MaatjeActivity>(renderer, mappedInput, MaatjeActivity::Launch::PushToTalk);
+  if (!maatje) {
+    LOG_ERR("ACT", "OOM: MaatjeActivity (%u bytes)", static_cast<unsigned>(sizeof(MaatjeActivity)));
+    return;
+  }
+  pushActivity(std::move(maatje));
+}
 
 void ActivityManager::goToS3xy() { replaceActivityWith<S3xyActivity>(); }
 

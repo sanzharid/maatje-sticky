@@ -39,6 +39,8 @@
 #include "AchievementsStore.h"
 #include "BleInput.h"
 #include "CrossPointSettings.h"
+#include "activities/apps/applab/AppLabStore.h"
+#include "activities/apps/maatje/MaatjeActivity.h"
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
 #include "LcpPassphraseStore.h"
@@ -150,8 +152,13 @@ static void handleAiButton() {
   if (down && !ignorePress && !holdFired && SETTINGS.holdToTalk() && now - downAt > kHoldToTalkMs &&
       !activityManager.isLocked() && !activityManager.requiresExclusiveStorageLoop()) {
     holdFired = true;
-    LOG_DBG("MAIN", "AI button held, starting Hermes push-to-talk");
-    activityManager.goToHermesPushToTalk();
+    if (SETTINGS.aiButtonHold == CrossPointSettings::AI_HOLD_MAATJE) {
+      LOG_DBG("MAIN", "AI button held, starting Maatje push-to-talk");
+      activityManager.goToMaatjePushToTalk();
+    } else {
+      LOG_DBG("MAIN", "AI button held, starting Hermes push-to-talk");
+      activityManager.goToHermesPushToTalk();
+    }
   }
 
   if (!down && wasDown && !ignorePress && !holdFired && now - downAt < kHoldToTalkMs) {
@@ -1430,18 +1437,55 @@ void loop() {
   }
 
   // Handle incoming serial commands,
-  // nb: we use logSerial from logging to avoid deprecation warnings
-  if (logSerial.available() > 0) {
-    String line = logSerial.readStringUntil('\n');
+  // nb: we use logSerial from logging to avoid deprecation warnings.
+  // Boards that log through the ROM console (the Sticky: UART0 behind its
+  // USB-serial bridge) take commands there too; logSerial is the native USB
+  // port, which no cable reaches on those boards.
+#if FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF && defined(ARDUINO_USB_CDC_ON_BOOT) && \
+    ARDUINO_USB_CDC_ON_BOOT
+  static bool cmdPortStarted = false;
+  if (!cmdPortStarted) {
+    Serial0.begin(115200);
+    cmdPortStarted = true;
+  }
+  Stream& cmdPort = Serial0;
+#else
+  Stream& cmdPort = logSerial;
+#endif
+  if (cmdPort.available() > 0) {
+    String line = cmdPort.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
       String cmd = line.substring(4);
       cmd.trim();
       if (cmd == "SCREENSHOT") {
         const uint32_t bufferSize = display.getBufferSize();
-        logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
+        cmdPort.printf("SCREENSHOT_START:%d\n", bufferSize);
         uint8_t* buf = display.getFrameBuffer();
-        logSerial.write(buf, bufferSize);
-        logSerial.printf("SCREENSHOT_END\n");
+        cmdPort.write(buf, bufferSize);
+        cmdPort.printf("SCREENSHOT_END\n");
+      } else if (cmd == "MAATJE") {
+        activityManager.goToMaatje();
+      } else if (cmd.startsWith("MAATJE_TAP ")) {
+        // Test hook: a tap at logical coordinates inside Maatje.
+        int x = 0;
+        int y = 0;
+        if (sscanf(cmd.c_str() + 11, "%d %d", &x, &y) == 2) MaatjeActivity::injectTap(x, y);
+      } else if (cmd.startsWith("MAATJE_SAY ")) {
+        MaatjeActivity::injectText(cmd.substring(11).c_str());
+      } else if (cmd == "MAATJE_RESET") {
+        // Fresh start: stars, levels, name, facts and chat (keeps the profile).
+        activityManager.goHome();
+        LOG_INF("MAIN", "Maatje state %s", Storage.remove(MaatjeStore::kStatePath) ? "cleared" : "not found");
+      } else if (cmd == "MAATJE_HOLD") {
+        SETTINGS.aiButtonHold = CrossPointSettings::AI_HOLD_MAATJE;
+        SETTINGS.saveToFile();
+        LOG_INF("MAIN", "AI button hold now opens Maatje");
+      } else if (cmd.startsWith("GEMINI_KEY ")) {
+        // Provisioning over USB: stores App Lab's (and Maatje's) Gemini key.
+        // The key is never logged.
+        APPLAB_STORE.loadFromFile();
+        APPLAB_STORE.geminiKey = cmd.substring(11).c_str();
+        LOG_INF("MAIN", "Gemini key %s", APPLAB_STORE.saveToFile() ? "saved" : "NOT saved");
       }
     }
   }
