@@ -153,6 +153,8 @@ class ActivityManager {
   void goToHermesPushToTalk();
   // Same for Maatje (Settings > AI button: hold = Maatje).
   void goToMaatjePushToTalk();
+  // Pet firmware (MAATJE_PET): the parents' screen; does nothing elsewhere.
+  void goToPetParent();
   // Pushes the lock screen at the start of the next loop (safe from main.cpp
   // and during boot, when a Replace may still be pending).
   void requestLock();

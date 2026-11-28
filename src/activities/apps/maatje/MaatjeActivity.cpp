@@ -45,6 +45,10 @@ int injectedTapX = 0;
 int injectedTapY = 0;
 std::string injectedText;
 
+// Pet firmware: the role line for Gemini and what the last visit earned.
+std::string petRole;
+MaatjeActivity::PetStats petStats;
+
 bool contains(const Rect& r, const int x, const int y) {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 }
@@ -86,14 +90,58 @@ void MaatjeActivity::injectTap(const int x, const int y) {
 
 void MaatjeActivity::injectText(const std::string& text) { injectedText = text; }
 
+void MaatjeActivity::setPetRole(const std::string& role) { petRole = role; }
+
+MaatjeActivity::PetStats MaatjeActivity::takePetStats() {
+  const PetStats stats = petStats;
+  petStats = PetStats{};
+  return stats;
+}
+
 void MaatjeActivity::onEnter() {
   Activity::onEnter();
   APPLAB_STORE.loadFromFile();
   store_.load();
+  if (launch_ == Launch::Pet) store_.petRole = petRole;
   chat_.clear();
   for (const maatje::Turn& turn : store_.history) chat_.push_back(ChatLine{turn.fromChild, turn.text});
   lastTickMs_ = millis();
   if (launch_ == Launch::PushToTalk) beginPushToTalk();
+  switch (start_) {
+    case Start::Home:
+      break;
+    case Start::Chat:
+      openChat();
+      break;
+    case Start::Talk:
+      beginPushToTalk();
+      break;
+    case Start::Joke:
+      openChat();
+      press(Btn::Joke);
+      break;
+    case Start::Riddle:
+      openChat();
+      press(Btn::Riddle);
+      break;
+    case Start::German:
+      startQuiz(maatje::QuizTopic::German);
+      break;
+    case Start::Football:
+      startQuiz(maatje::QuizTopic::Football);
+      break;
+    case Start::Math:
+      startQuiz(maatje::QuizTopic::Math);
+      break;
+    case Start::Facts:
+      startQuiz(maatje::QuizTopic::Facts);
+      break;
+    case Start::Story: {
+      RenderLock lock(*this);
+      screen_ = Screen::StoryPick;
+      break;
+    }
+  }
   requestUpdate();
 }
 
@@ -114,6 +162,14 @@ void MaatjeActivity::onExit() {
 }
 
 void MaatjeActivity::loop() {
+  // A pet visit ends when its screen would go back to Maatje's home.
+  if (launch_ == Launch::Pet && screen_ == Screen::Home && phase_ == Phase::Idle && !pushToTalk_) {
+    if (!finishing_) {
+      finishing_ = true;
+      finish();
+    }
+    return;
+  }
   pollJob();
   pollWifi();
   if (rec_ && rec_->state != hermes::JobState::Running) finishRecording();
@@ -166,7 +222,7 @@ void MaatjeActivity::handleButtons() {
     }
     if (screen_ != Screen::Home) {
       goHome();
-    } else if (launch_ == Launch::PushToTalk) {
+    } else if (launch_ == Launch::PushToTalk || launch_ == Launch::Pet) {
       finish();
     } else {
       activityManager.goToApps();
@@ -505,6 +561,7 @@ void MaatjeActivity::nextQuestion() {
     if (topic_ != maatje::QuizTopic::Math) store_.addRecent(topic_, q.question);
   }
   store_.finishRound(topic_, correct_, total);
+  ++petStats.rounds;
   if (correct_ == total) {
     RenderLock lock(*this);
     roundStars_ += 2;  // perfect-round bonus
@@ -547,6 +604,7 @@ void MaatjeActivity::chooseStory(const int choice) {
 
 void MaatjeActivity::addStars(const int stars) {
   const int before = store_.rank();
+  petStats.stars += stars;
   RenderLock lock(*this);
   store_.stars += static_cast<uint32_t>(stars);
   if (store_.rank() > before) {
@@ -664,6 +722,7 @@ void MaatjeActivity::onReply(const Request kind, const std::string& text) {
       store_.addHistory(false, reply.reply);
       if (!reply.remember.empty()) store_.rememberFact(reply.remember);
       store_.save();
+      ++petStats.chats;
       if (store_.sound) maatje::playTune(maatje::Tune::Tap);
       break;
     }
@@ -694,6 +753,7 @@ void MaatjeActivity::onReply(const Request kind, const std::string& text) {
         ++storyPages_;
       }
       if (ended) {
+        ++petStats.stories;
         ++store_.storiesFinished;
         addStars(3);
         store_.save();
@@ -972,7 +1032,7 @@ const char* MaatjeActivity::buttonLabel(const Btn id) const {
     case Btn::Again:
       return screen_ == Screen::QuizDone ? tr(STR_MAATJE_AGAIN) : tr(STR_MAATJE_NEW_STORY);
     case Btn::Menu:
-      return tr(STR_MAATJE_MENU);
+      return launch_ == Launch::Pet ? tr(STR_PET_BACK) : tr(STR_MAATJE_MENU);
     case Btn::Retry:
       return tr(STR_MAATJE_RETRY);
     case Btn::Sound:
@@ -1392,6 +1452,8 @@ void MaatjeActivity::drawStory(const Rect& area) const {
 }
 
 void MaatjeActivity::render(RenderLock&&) {
+  // A pet visit never shows Maatje's home: loop() is about to return to the pet.
+  if (launch_ == Launch::Pet && screen_ == Screen::Home && phase_ == Phase::Idle) return;
   renderer.clearScreen();
   const Rect header = headerRect();
   const Rect content = contentRect();

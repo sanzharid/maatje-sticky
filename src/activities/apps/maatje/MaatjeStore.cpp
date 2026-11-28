@@ -89,7 +89,7 @@ void MaatjeStore::save() const {
   if (!PersistableStoreBase::writeDocToFile(kStatePath, doc)) LOG_ERR("MAATJE", "Failed to save state");
 }
 
-maatje::Context MaatjeStore::context() const { return maatje::Context{profile, name, facts}; }
+maatje::Context MaatjeStore::context() const { return maatje::Context{profile, name, facts, petRole}; }
 
 void MaatjeStore::rememberFact(const std::string& fact) { pushCapped(facts, fact, kMaxFacts); }
 

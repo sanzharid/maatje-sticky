@@ -41,6 +41,10 @@
 #include "CrossPointSettings.h"
 #include "activities/apps/applab/AppLabStore.h"
 #include "activities/apps/maatje/MaatjeActivity.h"
+#if MAATJE_PET
+#include "activities/pet/PetActivity.h"
+#include "activities/pet/PetParentActivity.h"
+#endif
 #include "CrossPointState.h"
 #include "KOReaderCredentialStore.h"
 #include "LcpPassphraseStore.h"
@@ -148,6 +152,26 @@ static void handleAiButton() {
     aiButtonPressConsumed = false;
   }
   if (down && (wakePowerReleasePending || gpio.isPressed(HalGPIO::BTN_DOWN))) ignorePress = true;
+
+#if MAATJE_PET
+  // Parents: Up and the AI button held together for 5 s open the parent
+  // screen (press Up first, so the hold never starts a voice clip).
+  constexpr unsigned long kParentComboMs = 5000;
+  static unsigned long parentComboSince = 0;
+  static bool parentComboFired = false;
+  if (down && gpio.isPressed(HalGPIO::BTN_UP)) {
+    ignorePress = true;
+    if (parentComboSince == 0) parentComboSince = now;
+    if (!parentComboFired && now - parentComboSince > kParentComboMs && !activityManager.requiresExclusiveStorageLoop()) {
+      parentComboFired = true;
+      LOG_INF("MAIN", "Parent combo held, opening the parent screen");
+      activityManager.goToPetParent();
+    }
+  } else {
+    parentComboSince = 0;
+    if (!down) parentComboFired = false;
+  }
+#endif
 
   if (down && !ignorePress && !holdFired && SETTINGS.holdToTalk() && now - downAt > kHoldToTalkMs &&
       !activityManager.isLocked() && !activityManager.requiresExclusiveStorageLoop()) {
@@ -1075,6 +1099,26 @@ void setup() {
 #if FREEINK_DEVICE_READPICO
   if (!settingsLoaded) SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
 #endif
+#if MAATJE_PET
+  {
+    // The pet firmware has no onboarding and no settings screens: Dutch, the
+    // AI button's hold talks to the pet and its click pats it, and there is no
+    // lock screen.
+    bool changed = false;
+    const auto set = [&changed](uint8_t& field, const uint8_t value) {
+      if (field == value) return;
+      field = value;
+      changed = true;
+    };
+    // Maatje speaks Dutch, and there is no language screen to change it.
+    set(SETTINGS.language, static_cast<uint8_t>(Language::NL));
+    set(SETTINGS.onboardingVersion, CrossPointSettings::CURRENT_ONBOARDING_VERSION);
+    set(SETTINGS.aiButtonHold, CrossPointSettings::AI_HOLD_MAATJE);
+    set(SETTINGS.aiButtonClick, CrossPointSettings::AI_CLICK_CONFIRM);
+    set(SETTINGS.lockOnWake, 0);
+    if (changed) SETTINGS.saveToFile();
+  }
+#endif
   const auto onboardingMode =
       settingsLoaded ? LanguageSelectActivity::Mode::Upgrade : LanguageSelectActivity::Mode::Initial;
   const bool requiresOnboarding = CrossPointSettings::requiresOnboarding(SETTINGS.onboardingVersion);
@@ -1470,6 +1514,36 @@ void loop() {
         int x = 0;
         int y = 0;
         if (sscanf(cmd.c_str() + 11, "%d %d", &x, &y) == 2) MaatjeActivity::injectTap(x, y);
+#if MAATJE_PET
+      } else if (cmd.startsWith("PET_TAP ")) {
+        // Test hook: a tap at logical coordinates on the pet's screen.
+        int x = 0;
+        int y = 0;
+        if (sscanf(cmd.c_str() + 8, "%d %d", &x, &y) == 2) PetActivity::injectTap(x, y);
+      } else if (cmd.startsWith("PARENT_TAP ")) {
+        int x = 0;
+        int y = 0;
+        if (sscanf(cmd.c_str() + 11, "%d %d", &x, &y) == 2) PetParentActivity::injectTap(x, y);
+      } else if (cmd.startsWith("KEY ")) {
+        // Test hook: one logical button click (BACK, CONFIRM, UP, DOWN, LEFT, RIGHT).
+        const String key = cmd.substring(4);
+        const RemoteButton button = key == "BACK"      ? RemoteButton::Back
+                                    : key == "CONFIRM" ? RemoteButton::Confirm
+                                    : key == "UP"      ? RemoteButton::Up
+                                    : key == "DOWN"    ? RemoteButton::Down
+                                    : key == "LEFT"    ? RemoteButton::Left
+                                    : key == "RIGHT"   ? RemoteButton::Right
+                                                       : RemoteButton::None;
+        if (button != RemoteButton::None) mappedInputManager.injectRemoteClick(button);
+      } else if (cmd == "PET_SLEEP_PREVIEW") {
+        // Test hook: draw the sleep screen without sleeping (CMD:SCREENSHOT it).
+        activityManager.goToSleep(false);
+      } else if (cmd == "PET_PARENT") {
+        activityManager.goToPetParent();
+      } else if (cmd == "PET_RESET") {
+        LOG_INF("MAIN", "Pet %s", Storage.remove("/.crosspoint/maatje/pet.json") ? "reset" : "not found");
+        activityManager.goHome();
+#endif
       } else if (cmd.startsWith("MAATJE_SAY ")) {
         MaatjeActivity::injectText(cmd.substring(11).c_str());
       } else if (cmd == "MAATJE_RESET") {
@@ -1645,6 +1719,13 @@ void loop() {
   const unsigned long activityStartTime = millis();
   const bool readerWasActive = activityManager.isReaderActivity();
   activityManager.loop();
+#if MAATJE_PET
+  if (PetActivity::takeSleepRequest()) {
+    LOG_DBG("MAIN", "Pet put to bed, sleeping");
+    enterDeepSleep(false);
+    return;
+  }
+#endif
   const bool readerIsActive = activityManager.isReaderActivity();
   const unsigned long activityDuration = millis() - activityStartTime;
 

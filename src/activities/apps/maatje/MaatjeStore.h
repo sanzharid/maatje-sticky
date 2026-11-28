@@ -48,4 +48,6 @@ class MaatjeStore {
   uint32_t roundsPlayed = 0;
   uint32_t storiesFinished = 0;
   bool sound = true;
+  // Not saved: set by the pet firmware before each visit (see maatje::Context).
+  std::string petRole;
 };

@@ -30,14 +30,29 @@ struct RecordJob;
 class MaatjeActivity final : public Activity {
  public:
   static constexpr const char* kName = "Maatje";
-  enum class Launch : uint8_t { AppsMenu, PushToTalk };
+  // Pet: opened by the pet firmware for one thing (`Start`); leaving that
+  // screen returns to the pet instead of showing Maatje's home.
+  enum class Launch : uint8_t { AppsMenu, PushToTalk, Pet };
+  enum class Start : uint8_t { Home, Chat, Talk, Joke, Riddle, German, Football, Math, Facts, Story };
+
+  // What happened during a pet visit, taken (and reset) by the pet afterwards.
+  struct PetStats {
+    int stars = 0;
+    int chats = 0;
+    int rounds = 0;
+    int stories = 0;
+  };
 
   explicit MaatjeActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                          const Launch launch = Launch::AppsMenu)
-      : Activity(kName, renderer, mappedInput), launch_(launch) {}
+                          const Launch launch = Launch::AppsMenu, const Start start = Start::Home)
+      : Activity(kName, renderer, mappedInput), launch_(launch), start_(start) {}
 
   // Starts recording until the AI (power) button is released.
   void beginPushToTalk();
+
+  // Pet firmware: who Maatje plays (name, stage, mood), sent with every request.
+  static void setPetRole(const std::string& role);
+  static PetStats takePetStats();
 
   // Serial test hooks (CMD:MAATJE...): a tap at logical coordinates and a typed
   // chat line, consumed on the next loop().
@@ -93,6 +108,8 @@ class MaatjeActivity final : public Activity {
 
   // --- state (mutated under RenderLock, read by render()) ---
   const Launch launch_;
+  const Start start_;
+  bool finishing_ = false;
   MaatjeStore store_;
   Screen screen_ = Screen::Home;
   Phase phase_ = Phase::Idle;

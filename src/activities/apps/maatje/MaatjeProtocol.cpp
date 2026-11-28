@@ -44,6 +44,11 @@ void appendContext(std::string& out, const Context& context) {
       out += "\n";
     }
   }
+  if (!context.pet.empty()) {
+    out += "\nJouw rol:\n";
+    out += context.pet;
+    out += "\n";
+  }
 }
 
 void addText(JsonArray parts, const std::string& text) { parts.add<JsonObject>()["text"] = text; }

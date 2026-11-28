@@ -45,6 +45,8 @@ struct Context {
   std::string profile;
   std::string name;
   std::vector<std::string> facts;
+  // Pet firmware: who Maatje is right now (the pet's name, stage and mood).
+  std::string pet;
 };
 
 // The shared system instruction plus the mode-specific part.

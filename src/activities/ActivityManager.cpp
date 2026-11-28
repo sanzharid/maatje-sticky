@@ -46,6 +46,10 @@
 #include "lock/LockScreenActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
+#if MAATJE_PET
+#include "pet/PetActivity.h"
+#include "pet/PetParentActivity.h"
+#endif
 #include "plugins/PluginCatalogActivity.h"
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
@@ -629,13 +633,28 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
 }
 
 void ActivityManager::goToSleep(bool fromTimeout) {
+#if MAATJE_PET
+  // The pet firmware's sleep screen is always the pet asleep.
+  (void)fromTimeout;
+  if (replaceActivityWith<PetSleepActivity>()) {
+#else
   if (replaceActivityWith<SleepActivity>(fromTimeout)) {
+#endif
     pendingAction.store(PendingAction::ReplaceForSleep);
     loop();  // The caller sleeps immediately after this returns, so render now.
   }
 }
 
+#if MAATJE_PET
+// No CrossMux splash: the pet's own screen is the first paint.
+void ActivityManager::goToBoot() {}
+
+void ActivityManager::goToPetParent() { replaceActivityWith<PetParentActivity>(); }
+#else
 void ActivityManager::goToBoot() { replaceActivityWith<BootActivity>(); }
+
+void ActivityManager::goToPetParent() {}
+#endif
 
 bool ActivityManager::goToPostOtaBoot(bool allowAutoPreload) {
   return replaceActivityWith<BootActivity>(BootActivity::Mode::PostOta, allowAutoPreload);
@@ -646,6 +665,12 @@ void ActivityManager::goToFullScreenMessage(std::string message, EpdFontFamily::
 }
 
 void ActivityManager::goHome(HomeMenuItem initialMenuItem) {
+#if MAATJE_PET
+  // Every way home in the pet firmware leads to the pet.
+  (void)initialMenuItem;
+  replaceActivityWith<PetActivity>();
+  return;
+#endif
   if (!CrossPointSettings::requiresOnboarding(SETTINGS.onboardingVersion)) {
     UserGuide::installIfPending(static_cast<Language>(SETTINGS.language) == Language::ZH_CN);
   }
@@ -695,6 +720,15 @@ void ActivityManager::goToMaatje() { replaceActivityWith<MaatjeActivity>(); }
 
 void ActivityManager::goToMaatjePushToTalk() {
   if (pendingAction.load() != PendingAction::None || isLocked()) return;
+#if MAATJE_PET
+  // Talking is to the pet; anywhere but the pet's room (or an open chat) the
+  // hold does nothing.
+  if (currentActivity && currentActivity->name == PetActivity::kName) {
+    static_cast<PetActivity*>(currentActivity.get())->beginTalk();
+    return;
+  }
+  if (!currentActivity || currentActivity->name != MaatjeActivity::kName) return;
+#endif
   if (currentActivity && currentActivity->name == S3xyActivity::kName) return;  // keep the car link radio-only
   if (currentActivity && currentActivity->name == MaatjeActivity::kName) {
     static_cast<MaatjeActivity*>(currentActivity.get())->beginPushToTalk();
