@@ -213,9 +213,16 @@ static void handleAiButton() {
 }
 
 // Fonts
+#if MAATJE_PET
+// The Maatje pet firmware has no book reader and only shows Dutch: its CJK
+// slots use a Latin face, so the ~1.1 MB of CJK glyph bitmaps is left out.
+#define CJK_FONT(font) (&ubuntu_12_regular)
+#else
+#define CJK_FONT(font) (&font)
+#endif
 // All legacy built-in reader IDs share one 12pt offline fallback. Complete
 // families, other sizes, and style variants come from SD .cpfont files.
-EpdFont offlineReaderFont(&notosans_cjk_12);
+EpdFont offlineReaderFont(CJK_FONT(notosans_cjk_12));
 EpdFontFamily offlineReaderFontFamily(12, &offlineReaderFont);
 
 // Large UI text keeps the upstream face; INX restores its historical fallback
@@ -253,8 +260,8 @@ EpdFontFamily ui12FontFamily(12, &ui12RegularFont, &ui12BoldFont);
 
 #ifdef CROSSMUX_UI_PROFILE_HIGH_DPI
 EpdFontFamily cjk8FontFamily(12, &offlineReaderFont);
-EpdFont cjk14Font(&notosans_cjk_14);
-EpdFont cjk16Font(&notosans_cjk_16);
+EpdFont cjk14Font(CJK_FONT(notosans_cjk_14));
+EpdFont cjk16Font(CJK_FONT(notosans_cjk_16));
 EpdFontFamily cjk10FontFamily(14, &cjk14Font);
 EpdFontFamily ui14FallbackFamily(14, &cjk14Font);
 EpdFontFamily ui16FallbackFamily(16, &cjk16Font);
@@ -263,12 +270,12 @@ static EpdFont rtlBoldFont(&ubuntu_12_bold);
 static EpdFontFamily rtlFontFamily(12, &rtlRegularFont, &rtlBoldFont);
 static constexpr int kRtlFontId = 0x52544C0C;
 #else
-EpdFont cjk8Font(&notosans_cjk_8);
-EpdFont cjk10Font(&notosans_cjk_10);
+EpdFont cjk8Font(CJK_FONT(notosans_cjk_8));
+EpdFont cjk10Font(CJK_FONT(notosans_cjk_10));
 EpdFontFamily cjk8FontFamily(8, &cjk8Font);
 EpdFontFamily cjk10FontFamily(10, &cjk10Font);
 #endif
-EpdFont cjk12Font(&notosans_cjk_12);
+EpdFont cjk12Font(CJK_FONT(notosans_cjk_12));
 EpdFontFamily cjk12FontFamily(12, &cjk12Font);
 
 // measurement of power button press duration calibration value

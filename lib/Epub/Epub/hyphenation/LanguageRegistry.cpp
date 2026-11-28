@@ -5,6 +5,16 @@
 #include <algorithm>
 #include <array>
 
+#if MAATJE_PET
+// The Maatje pet firmware (env sticky-maatje) has no book reader, so it leaves
+// out the hyphenation patterns (~400 KB of flash): no language hyphenates.
+
+const LanguageHyphenator* getLanguageHyphenatorForPrimaryTag(const std::string&) { return nullptr; }
+
+LanguageEntryView getLanguageEntries() { return LanguageEntryView{nullptr, 0}; }
+
+#else
+
 #include "HyphenationCommon.h"
 #include "generated/hyph-de.trie.h"
 #include "generated/hyph-en.trie.h"
@@ -63,3 +73,5 @@ LanguageEntryView getLanguageEntries() {
   const auto& allEntries = entries();
   return LanguageEntryView{allEntries.data(), allEntries.size()};
 }
+
+#endif  // MAATJE_PET
