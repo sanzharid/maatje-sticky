@@ -4,6 +4,7 @@
 #include <HalPowerManager.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <WiFi.h>
 #include <esp_random.h>
 
 #include <algorithm>
@@ -11,7 +12,10 @@
 #include <ctime>
 
 #include "HalStorage.h"
+#include "NetworkStartup.h"
 #include "PetStore.h"
+#include "WifiCredentialStore.h"
+#include "activities/apps/applab/AppLabStore.h"
 #include "activities/apps/maatje/MaatjeActivity.h"
 #include "activities/apps/maatje/MaatjeSound.h"
 #include "activities/apps/maatje/MaatjeStore.h"
@@ -146,6 +150,38 @@ void PetActivity::injectTap(const int x, const int y) {
   tapY = y;
 }
 
+// Joins the saved network in the background as soon as the pet is on screen,
+// so Maatje's quizzes, jokes and chat don't each wait for a fresh join. Wi-Fi
+// then stays on (with automatic reconnects) until the device sleeps. Only for
+// a hatched pet with a Gemini key: the egg needs no network.
+void PetActivity::startWifi() {
+  if (pet_.stage == Stage::Egg || WiFi.getMode() != WIFI_MODE_NULL) return;
+  APPLAB_STORE.loadFromFile();
+  if (!APPLAB_STORE.hasKey()) return;
+  if (WIFI_STORE.getCredentialCount() == 0) WIFI_STORE.loadFromFile();
+  if (WIFI_STORE.getCredentialCount() == 0) return;
+  WiFi.persistent(false);
+  if (!NetworkStartup::setMode(renderer, WIFI_STA)) return;
+  wifiAttempt_ = 0;
+  if (NetworkStartup::beginSavedNetwork(wifiAttempt_)) wifiJoinMs_ = millis();
+}
+
+// While the background join hasn't worked, move on to the next saved network
+// every 15 s (the radio's own reconnects keep retrying the current one).
+void PetActivity::pollWifi() {
+  if (wifiJoinMs_ == 0) return;
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiJoinMs_ = 0;
+    return;
+  }
+  if (!(WiFi.getMode() & WIFI_MODE_STA)) {
+    wifiJoinMs_ = 0;  // someone turned Wi-Fi off
+    return;
+  }
+  if (millis() - wifiJoinMs_ < 15000 || WIFI_STORE.getCredentialCount() < 2) return;
+  if (NetworkStartup::beginSavedNetwork(++wifiAttempt_)) wifiJoinMs_ = millis();
+}
+
 void PetActivity::onEnter() {
   Activity::onEnter();
   MaatjeStore store;
@@ -174,6 +210,7 @@ void PetActivity::onEnter() {
   lastTickMs_ = millis();
   lastSaveMs_ = lastTickMs_;
   if (!existed || event.grew || event.pooped || gap > 0) persist();
+  startWifi();
   LOG_INF("PET", "Pet stage %d food %d fun %d energy %d xp %u poops %d", static_cast<int>(pet_.stage),
           pet::points(pet_.food), pet::points(pet_.fun), pet::points(pet_.energy), static_cast<unsigned>(pet_.xp),
           pet_.poops);
@@ -197,10 +234,20 @@ void PetActivity::persist() {
 }
 
 void PetActivity::loop() {
+  pollWifi();
   if (tapPending) {
     tapPending = false;
-    LOG_INF("PET", "Injected tap %d,%d", tapX, tapY);
-    tap(tapX, tapY);
+    if (tapX < 0) {
+      // Test hook: PET_TAP -1 -1 lists the buttons on this screen (id, centre).
+      for (const Button& b : layout()) {
+        LOG_INF("PET", "BTN screen=%d id=%d x=%d y=%d", static_cast<int>(screen_), static_cast<int>(b.id),
+                b.rect.x + b.rect.width / 2, b.rect.y + b.rect.height / 2);
+      }
+      LOG_INF("PET", "BTN end");
+    } else {
+      LOG_INF("PET", "Injected tap %d,%d", tapX, tapY);
+      tap(tapX, tapY);
+    }
   }
   handleButtons();
   int x = 0;
@@ -488,6 +535,7 @@ void PetActivity::visit(const uint8_t start) {
   }
   persist();
   MaatjeActivity::setPetRole(role());
+  MaatjeActivity::setPetLook(static_cast<int>(pet_.stage), displayName(pet_));
   MaatjeActivity::takePetStats();  // count this visit only
   startActivityForResultWith<MaatjeActivity>([this, start](const ActivityResult&) { afterVisit(start); },
                                              MaatjeActivity::Launch::Pet, static_cast<MaatjeActivity::Start>(start));

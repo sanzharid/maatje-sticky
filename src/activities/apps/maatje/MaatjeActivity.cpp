@@ -23,6 +23,10 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 
+#if MAATJE_PET
+#include "activities/pet/PetArt.h"
+#endif
+
 namespace {
 
 constexpr uint32_t kWifiConnectTimeoutMs = 20000;
@@ -37,6 +41,7 @@ constexpr int kBodyFont = NOTOSANS_16_FONT_ID;
 constexpr int kButtonFont = NOTOSANS_16_FONT_ID;
 constexpr int kSmallFont = UI_12_FONT_ID;
 constexpr int kLabelFont = UI_10_FONT_ID;
+constexpr int kClearHeight = 40;  // the chat's Clear button
 
 // Serial test hooks, consumed by the activity's loop (same task as the serial
 // reader in main.cpp, so no locking).
@@ -48,6 +53,8 @@ std::string injectedText;
 // Pet firmware: the role line for Gemini and what the last visit earned.
 std::string petRole;
 MaatjeActivity::PetStats petStats;
+int petStage = -1;  // pet::Stage; -1 = no pet look
+std::string petName;
 
 bool contains(const Rect& r, const int x, const int y) {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
@@ -91,6 +98,36 @@ void MaatjeActivity::injectTap(const int x, const int y) {
 void MaatjeActivity::injectText(const std::string& text) { injectedText = text; }
 
 void MaatjeActivity::setPetRole(const std::string& role) { petRole = role; }
+
+void MaatjeActivity::setPetLook(const int stage, const std::string& name) {
+  petStage = stage;
+  petName = name;
+}
+
+bool MaatjeActivity::petLook() const {
+#if MAATJE_PET
+  return launch_ == Launch::Pet && petStage > static_cast<int>(pet::Stage::Egg);
+#else
+  return false;
+#endif
+}
+
+// Who answers in the chat: the pet's name on a pet visit, else Maatje.
+const char* MaatjeActivity::speakerName() const {
+  return petLook() && !petName.empty() ? petName.c_str() : tr(STR_MAATJE_TITLE);
+}
+
+void MaatjeActivity::clearChat() {
+  RenderLock lock(*this);
+  chat_.clear();
+  store_.history.clear();
+  chatScroll_ = 0;
+  clearArmed_ = false;
+  lock.unlock();
+  store_.save();
+  LOG_INF("MAATJE", "Chat history cleared");
+  requestUpdate();
+}
 
 MaatjeActivity::PetStats MaatjeActivity::takePetStats() {
   const PetStats stats = petStats;
@@ -156,7 +193,9 @@ void MaatjeActivity::beginPushToTalk() {
 void MaatjeActivity::onExit() {
   releaseWork();
   phase_ = Phase::Idle;
-  teardownWifi();
+  // A pet visit leaves Wi-Fi on for the next one; the pet keeps it while the
+  // device is awake and deep sleep turns it off.
+  if (launch_ != Launch::Pet) teardownWifi();
   store_.save();
   Activity::onExit();
 }
@@ -193,8 +232,18 @@ void MaatjeActivity::loop() {
 void MaatjeActivity::handleInjected() {
   if (injectedTapPending) {
     injectedTapPending = false;
-    LOG_INF("MAATJE", "Injected tap %d,%d", injectedTapX, injectedTapY);
-    tap(injectedTapX, injectedTapY);
+    if (injectedTapX < 0) {
+      // Test hook: MAATJE_TAP -1 -1 lists the buttons on this screen (id, centre).
+      for (const Button& b : layout()) {
+        LOG_INF("MAATJE", "BTN screen=%d phase=%d id=%d x=%d y=%d", static_cast<int>(screen_),
+                static_cast<int>(phase_), static_cast<int>(b.id), b.rect.x + b.rect.width / 2,
+                b.rect.y + b.rect.height / 2);
+      }
+      LOG_INF("MAATJE", "BTN end screen=%d phase=%d", static_cast<int>(screen_), static_cast<int>(phase_));
+    } else {
+      LOG_INF("MAATJE", "Injected tap %d,%d", injectedTapX, injectedTapY);
+      tap(injectedTapX, injectedTapY);
+    }
   }
   if (!injectedText.empty() && phase_ == Phase::Idle) {
     std::string text;
@@ -278,6 +327,12 @@ void MaatjeActivity::tap(const int x, const int y) {
       return;
     }
   }
+  if (clearArmed_) {
+    RenderLock lock(*this);
+    clearArmed_ = false;
+    lock.unlock();
+    requestUpdate();
+  }
 }
 
 void MaatjeActivity::press(const Btn id) {
@@ -293,7 +348,21 @@ void MaatjeActivity::press(const Btn id) {
     return;
   }
   if (store_.sound) maatje::playTune(maatje::Tune::Tap);
+  if (id != Btn::Clear && clearArmed_) {
+    RenderLock lock(*this);
+    clearArmed_ = false;
+  }
   switch (id) {
+    case Btn::Clear:
+      if (clearArmed_) {
+        clearChat();
+      } else {
+        RenderLock lock(*this);
+        clearArmed_ = true;
+        lock.unlock();
+        requestUpdate();
+      }
+      break;
     case Btn::TileChat:
       openChat();
       break;
@@ -817,29 +886,42 @@ void MaatjeActivity::cancelWork() {
 
 bool MaatjeActivity::ensureWifi() {
   if (WiFi.status() == WL_CONNECTED) return true;
+  wifiRetried_ = false;
+  if (launch_ == Launch::Pet && (WiFi.getMode() & WIFI_MODE_STA)) {
+    // The pet started joining in the background (PetActivity::startWifi):
+    // wait for that instead of restarting the radio.
+    waitForWifi();
+    return false;
+  }
   if (WIFI_STORE.getCredentialCount() == 0) WIFI_STORE.loadFromFile();
-  const auto credential = WIFI_STORE.findCredential(WIFI_STORE.getLastConnectedSsid());
-  if (!credential) {
+  if (WIFI_STORE.getCredentialCount() == 0) {
     openWifiPicker();
     return false;
   }
-  WiFi.persistent(false);
-  NetworkStartup::setMode(renderer, WIFI_STA);
-  WiFi.disconnect(true, true);
-  delay(100);
-  if (credential->password.empty()) {
-    WiFi.begin(credential->ssid.c_str());
-  } else {
-    WiFi.begin(credential->ssid.c_str(), credential->password.c_str());
+  if (!joinWifi()) {
+    fail(tr(STR_WIFI_CONN_FAILED));
+    return false;
   }
+  waitForWifi();
+  return false;
+}
+
+bool MaatjeActivity::joinWifi() {
+  WiFi.persistent(false);
+  if (!(WiFi.getMode() & WIFI_MODE_STA) && !NetworkStartup::setMode(renderer, WIFI_STA)) return false;
+  // Each try moves on to the next saved network (the first is the last one used).
+  if (!NetworkStartup::beginSavedNetwork(wifiAttempt_++)) return false;
   ownsWifi_ = true;
+  return true;
+}
+
+void MaatjeActivity::waitForWifi() {
   wifiDeadlineMs_ = millis() + kWifiConnectTimeoutMs;
   RenderLock lock(*this);
   phase_ = Phase::WifiConnecting;
   phaseStartedMs_ = millis();
   lock.unlock();
   requestUpdate();
-  return false;
 }
 
 void MaatjeActivity::openWifiPicker() {
@@ -871,7 +953,17 @@ void MaatjeActivity::pollWifi() {
     return;
   }
   if (static_cast<int32_t>(millis() - wifiDeadlineMs_) >= 0) {
-    LOG_ERR("MAATJE", "Wi-Fi association timed out");
+    if (!wifiRetried_) {
+      // One more try with a fresh join: a busy router or a weak signal often
+      // answers the second time.
+      wifiRetried_ = true;
+      LOG_INF("MAATJE", "Wi-Fi not joined yet (status %d), trying again", static_cast<int>(WiFi.status()));
+      if (joinWifi()) {
+        wifiDeadlineMs_ = millis() + kWifiConnectTimeoutMs;
+        return;
+      }
+    }
+    LOG_ERR("MAATJE", "Wi-Fi association timed out (status %d)", static_cast<int>(WiFi.status()));
     cancelWork();
     fail(tr(STR_WIFI_CONN_FAILED));
   }
@@ -942,10 +1034,32 @@ std::vector<MaatjeActivity::Button> MaatjeActivity::layout() const {
     }
     case Screen::Chat: {
       static constexpr Btn kRow[] = {Btn::Talk, Btn::Type, Btn::Joke, Btn::Riddle};
-      const int count = phase_ == Phase::Idle ? 4 : 1;  // only Stop/Cancel while busy
-      const int w = (c.width - kGap * 3) / 4;
       const int y = c.y + c.height - bigButton;
-      for (int i = 0; i < count; ++i) out.push_back(Button{Rect{c.x + i * (w + kGap), y, w, bigButton}, kRow[i]});
+      if (phase_ != Phase::Idle) {
+        // Only Stop/Cancel while busy, wide enough for "Annuleren".
+        out.push_back(Button{Rect{c.x, y, (c.width - kGap) / 2, bigButton}, Btn::Talk});
+      } else {
+        // Each button as wide as its word plus an equal share of what's left,
+        // so "Raadsel" fits next to "Typ".
+        const int avail = c.width - kGap * 3;
+        int widths[4];
+        int sum = 0;
+        for (int i = 0; i < 4; ++i) {
+          widths[i] = renderer.getTextWidth(kButtonFont, buttonLabel(kRow[i]), EpdFontFamily::BOLD) + 28;
+          sum += widths[i];
+        }
+        int x = c.x;
+        for (int i = 0; i < 4; ++i) {
+          int w = sum <= avail ? widths[i] + (avail - sum) / 4 : avail / 4;
+          if (i == 3) w = c.x + c.width - x;  // the last one takes the rounding
+          out.push_back(Button{Rect{x, y, w, bigButton}, kRow[i]});
+          x += w + kGap;
+        }
+      }
+      if (phase_ == Phase::Idle && !chat_.empty()) {
+        const int cw = renderer.getTextWidth(kSmallFont, buttonLabel(Btn::Clear), EpdFontFamily::BOLD) + 36;
+        out.push_back(Button{Rect{c.x + c.width - cw, c.y + 6, cw, kClearHeight}, Btn::Clear});
+      }
       break;
     }
     case Screen::Quiz: {
@@ -1037,6 +1151,8 @@ const char* MaatjeActivity::buttonLabel(const Btn id) const {
       return tr(STR_MAATJE_RETRY);
     case Btn::Sound:
       return store_.sound ? tr(STR_MAATJE_SOUND_ON) : tr(STR_MAATJE_SOUND_OFF);
+    case Btn::Clear:
+      return clearArmed_ ? tr(STR_MAATJE_CLEAR_SURE) : tr(STR_MAATJE_CLEAR_CHAT);
     case Btn::Theme0:
     case Btn::Theme1:
     case Btn::Theme2:
@@ -1089,6 +1205,15 @@ void MaatjeActivity::drawStar(const int cx, const int cy, const int r, const boo
 }
 
 void MaatjeActivity::drawMascot(const int cx, const int cy, const int r, const bool happy) const {
+#if MAATJE_PET
+  if (petLook() && r >= 40) {
+    // The pet itself (its small pose is about 104 px tall, close to 2r).
+    const auto stage = static_cast<pet::Stage>(petStage);
+    pet::art::drawCentered(renderer, pet::art::petSmall(stage, happy ? pet::art::Face::Happy : pet::art::Face::Sad),
+                           cx, cy);
+    return;
+  }
+#endif
   // A round buddy with a headband: black outline, white face.
   fillCircle(cx, cy, r, true);
   fillCircle(cx, cy, r - 4, false);
@@ -1217,7 +1342,10 @@ void MaatjeActivity::drawButton(const Button& button) const {
     inverted = i == right;
     marked = i == answered_ && i != right;  // the wrong pick gets a cross
   }
-  if (button.id == Btn::Next || (button.id == Btn::Talk && phase_ != Phase::Idle)) inverted = true;
+  if (button.id == Btn::Next || (button.id == Btn::Talk && phase_ != Phase::Idle) ||
+      (button.id == Btn::Clear && clearArmed_)) {
+    inverted = true;
+  }
 
   if (inverted) {
     renderer.fillRoundedRect(r.x, r.y, r.width, r.height, radius, Color::Black);
@@ -1237,8 +1365,16 @@ void MaatjeActivity::drawButton(const Button& button) const {
                       EpdFontFamily::BOLD);
     return;
   }
-  const int font = button.id == Btn::Sound ? kSmallFont : kButtonFont;
-  const auto lines = renderer.wrappedText(font, label, r.width - 24, 2, EpdFontFamily::BOLD);
+  // One word that doesn't fit ("Raadsel" on a quarter-width button) drops to
+  // the small font rather than being cut off.
+  int font = button.id == Btn::Sound || button.id == Btn::Clear ? kSmallFont : kButtonFont;
+  if (std::string(label).find(' ') == std::string::npos) {
+    for (const int smaller : {kSmallFont, kLabelFont}) {
+      if (renderer.getTextWidth(font, label, EpdFontFamily::BOLD) <= r.width - 16) break;
+      font = smaller;
+    }
+  }
+  const auto lines = renderer.wrappedText(font, label, r.width - 16, 2, EpdFontFamily::BOLD);
   const int lh = renderer.getLineHeight(font);
   int y = r.y + (r.height - lh * static_cast<int>(lines.size())) / 2;
   for (const std::string& line : lines) {
@@ -1267,6 +1403,12 @@ void MaatjeActivity::drawButton(const Button& button) const {
 // Screens
 
 void MaatjeActivity::drawBusy(const Rect& area) const {
+#if MAATJE_PET
+  if (petLook()) {
+    drawPetBusy(area);
+    return;
+  }
+#endif
   const int r = std::min(60, area.height / 4);
   const int cy = area.y + area.height / 2 - r / 2;
   drawMascot(area.x + area.width / 2, cy, r, phase_ == Phase::Recording);
@@ -1285,6 +1427,73 @@ void MaatjeActivity::drawBusy(const Rect& area) const {
   drawWrapped(kBigFont, Rect{area.x, cy + r + 16, area.width, area.height - (cy + r + 16 - area.y)}, text, true, 3,
               EpdFontFamily::BOLD);
 }
+
+#if MAATJE_PET
+// The pet thinking (with a thought cloud), listening or waiting for Wi-Fi:
+// the big pose from the room, centred with its line of text underneath.
+void MaatjeActivity::drawPetBusy(const Rect& area) const {
+  using pet::art::Face;
+  const auto stage = static_cast<pet::Stage>(petStage);
+  const bool thinking = phase_ == Phase::Thinking;
+  const auto& body = pet::art::pet(stage, phase_ == Phase::Recording ? Face::Excited : Face::Happy);
+  const auto elapsed = static_cast<unsigned>((millis() - phaseStartedMs_) / 1000);
+
+  char buffer[128];
+  if (phase_ == Phase::Recording) {
+    snprintf(buffer, sizeof(buffer), tr(STR_MAATJE_LISTENING), elapsed);
+  } else if (phase_ == Phase::WifiConnecting) {
+    snprintf(buffer, sizeof(buffer), "%s", tr(STR_HERMES_STATUS_WIFI));
+  } else {
+    snprintf(buffer, sizeof(buffer), tr(STR_PET_THINKING), speakerName());
+  }
+  const int textWidth = area.width - 24;
+  const auto lines = renderer.wrappedText(kBigFont, buffer, textWidth, 2, EpdFontFamily::BOLD);
+  const int lh = renderer.getLineHeight(kBigFont);
+  const int textH = lh * static_cast<int>(lines.size());
+  const int smallH = renderer.getLineHeight(kSmallFont);
+
+  // Thought cloud: above the head, to the right, kept clear of the pet.
+  const int cloudRx = 50;
+  const int cloudRy = 30;
+  const int cloudSpace = thinking ? cloudRy * 2 + 22 : 0;  // room reserved above the pet
+  const int gap = 20;
+  const int total = cloudSpace + body.height + gap + textH + (thinking ? smallH + 6 : 0);
+  const int cx = area.x + area.width / 2;
+  const int top = area.y + std::max(0, (area.height - total) / 2) + cloudSpace;
+  pet::art::draw(renderer, body, cx - body.width / 2, top);
+
+  if (thinking) {
+    const int cloudX = std::min(cx + body.width / 2, area.x + area.width - cloudRx - 4);
+    const int cloudY = top - 22 - cloudRy;
+    // Two puffs from the head up to the cloud, both above the pet.
+    pet::art::ring(renderer, cloudX - cloudRx + 2, top - 8, 6, 5, 3);
+    pet::art::ring(renderer, cloudX - cloudRx + 16, top - 18, 8, 7, 3);
+    pet::art::ring(renderer, cloudX, cloudY, cloudRx, cloudRy, 3);
+    // Dots fill in one by one with each 3 s refresh.
+    const int lit = static_cast<int>(elapsed / 3 % 3) + 1;
+    for (int i = 0; i < 3; ++i) {
+      const int dx = (i - 1) * 26;
+      if (i < lit) {
+        pet::art::fillEllipse(renderer, cloudX + dx, cloudY, 7, 7, Color::Black);
+      } else {
+        pet::art::ring(renderer, cloudX + dx, cloudY, 7, 7, 2);
+      }
+    }
+  }
+
+  int y = top + body.height + gap;
+  for (const std::string& line : lines) {
+    const int w = renderer.getTextWidth(kBigFont, line.c_str(), EpdFontFamily::BOLD);
+    renderer.drawText(kBigFont, area.x + (area.width - w) / 2, y, line.c_str(), true, EpdFontFamily::BOLD);
+    y += lh;
+  }
+  if (thinking && elapsed >= 3) {
+    snprintf(buffer, sizeof(buffer), "%u s", elapsed);
+    const int w = renderer.getTextWidth(kSmallFont, buffer);
+    renderer.drawText(kSmallFont, area.x + (area.width - w) / 2, y + 6, buffer);
+  }
+}
+#endif
 
 void MaatjeActivity::drawHome(const std::vector<Button>& buttons) const {
   const Rect c = contentRect();
@@ -1322,7 +1531,7 @@ void MaatjeActivity::drawChat(const Rect& area) {
   std::vector<Row> rows;
   for (const ChatLine& line : chat_) {
     if (!rows.empty()) rows.push_back(Row{std::string(), false, line.fromChild});
-    rows.push_back(Row{line.fromChild ? tr(STR_MAATJE_YOU) : tr(STR_MAATJE_TITLE), true, line.fromChild});
+    rows.push_back(Row{line.fromChild ? tr(STR_MAATJE_YOU) : speakerName(), true, line.fromChild});
     for (std::string& wrapped : renderer.wrappedText(kBodyFont, line.text.c_str(), area.width - 16, 60)) {
       rows.push_back(Row{std::move(wrapped), false, line.fromChild});
     }
@@ -1463,7 +1672,7 @@ void MaatjeActivity::render(RenderLock&&) {
   char subtitle[96];
   snprintf(subtitle, sizeof(subtitle), tr(STR_MAATJE_STARS_RANK), static_cast<unsigned>(store_.stars),
            I18N.get(rankName(store_.rank())));
-  const char* title = tr(STR_MAATJE_TITLE);
+  const char* title = speakerName();
   if (screen_ == Screen::Quiz || screen_ == Screen::QuizDone) title = I18N.get(topicName(topic_));
   if (screen_ == Screen::Story || screen_ == Screen::StoryPick) title = tr(STR_MAATJE_STORY);
   GUI.drawHeader(renderer, header, title, subtitle);
@@ -1480,8 +1689,15 @@ void MaatjeActivity::render(RenderLock&&) {
         break;
       case Screen::Chat: {
         int top = content.y + content.height;
-        for (const Button& b : buttons) top = std::min(top, b.rect.y);
-        drawChat(Rect{content.x, content.y, content.width, std::max(0, top - kGap - content.y)});
+        int chatY = content.y;
+        for (const Button& b : buttons) {
+          if (b.id == Btn::Clear) {
+            chatY = b.rect.y + b.rect.height + kGap;
+          } else {
+            top = std::min(top, b.rect.y);
+          }
+        }
+        drawChat(Rect{content.x, chatY, content.width, std::max(0, top - kGap - chatY)});
         for (const Button& button : buttons) drawButton(button);
         break;
       }

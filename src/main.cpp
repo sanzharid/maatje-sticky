@@ -39,6 +39,7 @@
 #include "AchievementsStore.h"
 #include "BleInput.h"
 #include "CrossPointSettings.h"
+#include "activities/apps/applab/AppLabProtocol.h"
 #include "activities/apps/applab/AppLabStore.h"
 #include "activities/apps/maatje/MaatjeActivity.h"
 #if MAATJE_PET
@@ -121,6 +122,8 @@ static_assert(HalGPIO::BTN_BACK == SoundFeedback::BUTTON_BACK &&
 static bool wakePowerReleasePending = false;
 // Set by the screenshot combo (which returns before handleAiButton runs).
 static bool aiButtonPressConsumed = false;
+// A serial test command (CMD:...) this loop; counts as user activity.
+static bool serialCommandActed = false;
 
 void enterDeepSleep(bool fromTimeout);
 
@@ -1506,14 +1509,37 @@ void loop() {
   if (cmdPort.available() > 0) {
     String line = cmdPort.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
+      serialCommandActed = true;  // a test command is activity: no auto-sleep mid-run
       String cmd = line.substring(4);
       cmd.trim();
       if (cmd == "SCREENSHOT") {
+        // Copy the frame under the render lock first: sending it takes seconds,
+        // and a screen that redraws meanwhile would come out torn.
         const uint32_t bufferSize = display.getBufferSize();
-        cmdPort.printf("SCREENSHOT_START:%d\n", bufferSize);
-        uint8_t* buf = display.getFrameBuffer();
-        cmdPort.write(buf, bufferSize);
+        auto* copy = static_cast<uint8_t*>(heap_caps_malloc(bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        {
+          RenderLock lock;
+          if (copy) memcpy(copy, display.getFrameBuffer(), bufferSize);
+          cmdPort.printf("SCREENSHOT_START:%d\n", bufferSize);
+          if (!copy) cmdPort.write(display.getFrameBuffer(), bufferSize);  // no PSRAM: send it while locked
+        }
+        if (copy) {
+          cmdPort.write(copy, bufferSize);
+          heap_caps_free(copy);
+        }
         cmdPort.printf("SCREENSHOT_END\n");
+      } else if (cmd == "CRASH_REPORT") {
+        // Test hook: prints /crash_report.txt (written after a panic reboot).
+        auto file = Storage.open("/crash_report.txt", O_RDONLY);
+        if (file) {
+          cmdPort.printf("CRASH_REPORT_START\n");
+          uint8_t chunk[256];
+          int n = 0;
+          while ((n = file.read(chunk, sizeof(chunk))) > 0) cmdPort.write(chunk, n);
+          cmdPort.printf("\nCRASH_REPORT_END\n");
+        } else {
+          cmdPort.printf("CRASH_REPORT_NONE\n");
+        }
       } else if (cmd == "MAATJE") {
         activityManager.goToMaatje();
       } else if (cmd.startsWith("MAATJE_TAP ")) {
@@ -1567,6 +1593,19 @@ void loop() {
         APPLAB_STORE.loadFromFile();
         APPLAB_STORE.geminiKey = cmd.substring(11).c_str();
         LOG_INF("MAIN", "Gemini key %s", APPLAB_STORE.saveToFile() ? "saved" : "NOT saved");
+      } else if (cmd.startsWith("GEMINI_MODEL")) {
+        // CMD:GEMINI_MODEL <id> sets App Lab's (and Maatje's) model; no id logs it.
+        APPLAB_STORE.loadFromFile();
+        const std::string model = cmd.length() > 13 ? cmd.substring(13).c_str() : "";
+        if (!model.empty()) {
+          if (applab::isValidModel(model)) {
+            APPLAB_STORE.model = model;
+            APPLAB_STORE.saveToFile();
+          } else {
+            LOG_ERR("MAIN", "Not a model id");
+          }
+        }
+        LOG_INF("MAIN", "Gemini model %s", APPLAB_STORE.model.c_str());
       }
     }
   }
@@ -1574,7 +1613,8 @@ void loop() {
   // Check for any real user activity (button, touch, or tilt).
   static unsigned long lastActivityTime = millis();
   if (mappedInputManager.wasAnyPressed() || mappedInputManager.wasAnyReleased() || gpio.wasTouchActivity() ||
-      halTiltSensor.hadActivity() || remoteActed) {
+      halTiltSensor.hadActivity() || remoteActed || serialCommandActed) {
+    serialCommandActed = false;
     lastActivityTime = millis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
   }

@@ -9,7 +9,7 @@ Apps → **App Lab**.
 2. Enter it on the Sticky (App Lab → App Lab settings → Gemini API key) or, easier,
    from a phone: open **File Transfer** on the device, browse to the address it
    shows and open **App Lab**. Saved keys are never shown again.
-3. The model defaults to `gemini-3.5-flash`. Change it in the same places if Google
+3. The model defaults to `gemini-4-hydrogen`. Change it in the same places if Google
    retires it; any Gemini model id that answers `generateContent` works.
 
 ## Making an app

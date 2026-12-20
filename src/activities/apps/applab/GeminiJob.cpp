@@ -2,6 +2,7 @@
 
 #include <Logging.h>
 #include <esp_crt_bundle.h>
+#include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -12,8 +13,11 @@ namespace applab {
 
 namespace {
 
-// mbedTLS handshakes need more stack than plain HTTP.
-constexpr uint32_t kTaskStackBytes = 12 * 1024;
+// mbedTLS handshakes need more stack than plain HTTP: verifying Google's
+// certificate chain (RSA or ECDSA, depending on which server answers) runs deep.
+// 12 KB crashed in the handshake on the Sticky, so give it 20 KB; the task logs
+// its stack high-water mark after every request to keep the margin visible.
+constexpr uint32_t kTaskStackBytes = 20 * 1024;
 // A complete app is under 32 KiB of Lua; JSON escaping and thought parts add
 // more, so allow generous headroom and stop beyond it.
 constexpr size_t kMaxReplyBytes = 384 * 1024;
@@ -59,9 +63,19 @@ void runRequest(GeminiJob& job) {
 
   esp_http_client_fetch_headers(client);
   job.httpStatus = esp_http_client_get_status_code(client);
-  char chunk[kReadChunk];
+  // The read buffer lives in PSRAM rather than on this task's stack, so the
+  // handshake above has the whole stack.
+  auto* chunk = static_cast<char*>(heap_caps_malloc(kReadChunk, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!chunk) chunk = static_cast<char*>(malloc(kReadChunk));
+  if (!chunk) {
+    LOG_ERR("APPLAB", "OOM: Gemini read buffer");
+    job.error = GeminiJob::Error::NoMemory;
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return;
+  }
   while (!job.cancel) {
-    const int got = esp_http_client_read(client, chunk, sizeof(chunk));
+    const int got = esp_http_client_read(client, chunk, kReadChunk);
     if (got < 0) {
       job.error = GeminiJob::Error::Unreachable;
       break;
@@ -73,6 +87,7 @@ void runRequest(GeminiJob& job) {
     }
     job.reply.append(chunk, static_cast<size_t>(got));
   }
+  heap_caps_free(chunk);
   if (job.cancel) job.error = GeminiJob::Error::Cancelled;
   esp_http_client_close(client);
   esp_http_client_cleanup(client);
@@ -80,9 +95,13 @@ void runRequest(GeminiJob& job) {
 
 void geminiTask(void* param) {
   auto* job = static_cast<GeminiJob*>(param);
+  LOG_INF("APPLAB", "Gemini request start: internal free=%u largest=%u",
+          static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+          static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
   runRequest(*job);
-  LOG_INF("APPLAB", "Gemini request done: http=%d err=%u bytes=%u", job->httpStatus, static_cast<unsigned>(job->error),
-          static_cast<unsigned>(job->reply.size()));
+  LOG_INF("APPLAB", "Gemini request done: http=%d err=%u bytes=%u stack left=%u", job->httpStatus,
+          static_cast<unsigned>(job->error), static_cast<unsigned>(job->reply.size()),
+          static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
   job->state = job->error == GeminiJob::Error::None ? GeminiJob::State::Done : GeminiJob::State::Failed;
   job->release();
   vTaskDelete(nullptr);

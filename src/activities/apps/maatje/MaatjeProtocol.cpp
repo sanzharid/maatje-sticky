@@ -68,7 +68,8 @@ JsonObject setConfig(JsonDocument& doc, const int maxTokens, const double temper
   config["responseMimeType"] = "application/json";
   config["maxOutputTokens"] = maxTokens;
   config["temperature"] = temperature;
-  // Low thinking keeps replies quick for a waiting child.
+  // Low thinking keeps replies quick for a waiting child. The limit covers the
+  // thinking too (a few hundred tokens), so it is far above the reply itself.
   config["thinkingConfig"]["thinkingLevel"] = "low";
   return config["responseSchema"].to<JsonObject>();
 }
@@ -168,7 +169,7 @@ std::string buildChatBody(const Context& context, const std::vector<Turn>& histo
     addText(parts, text);
   }
 
-  JsonObject schema = setConfig(doc, 1024, 0.8);
+  JsonObject schema = setConfig(doc, 4096, 0.8);
   schema["type"] = "OBJECT";
   JsonObject props = schema["properties"].to<JsonObject>();
   stringProp(props, "heard");
@@ -207,7 +208,7 @@ std::string buildQuizBody(const Context& context, const QuizTopic topic, const i
   }
   addTurn(doc["contents"].to<JsonArray>(), true, ask);
 
-  JsonObject schema = setConfig(doc, 2048, 1.0);
+  JsonObject schema = setConfig(doc, 4096, 1.0);
   schema["type"] = "OBJECT";
   JsonObject item = schema["properties"]["questions"].to<JsonObject>();
   item["type"] = "ARRAY";
@@ -238,7 +239,7 @@ std::string buildStoryBody(const Context& context, const std::vector<Turn>& turn
     addTurn(contents, true, "Maak hier nu een blij einde van.");
   }
 
-  JsonObject schema = setConfig(doc, 1024, 1.0);
+  JsonObject schema = setConfig(doc, 4096, 1.0);
   schema["type"] = "OBJECT";
   JsonObject props = schema["properties"].to<JsonObject>();
   stringProp(props, "text");
