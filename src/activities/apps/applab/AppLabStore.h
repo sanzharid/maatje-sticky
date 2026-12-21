@@ -9,8 +9,10 @@
 // with the device MAC on disk, like the Hermes and OPDS credentials.
 class AppLabStore : public PersistableStore<AppLabStore> {
  public:
-  // Supported until at least May 2027 per Google's model lifecycle table.
-  static constexpr const char* kDefaultModel = "gemini-3.5-flash";
+  static constexpr const char* kDefaultModel = "gemini-4-hydrogen";
+  // The previous default: a stored copy of it is read as the new default, since
+  // the store saved it with the key whether or not anyone picked it.
+  static constexpr const char* kOldDefaultModel = "gemini-3.5-flash";
 
   static const char* getFilePath() { return "/.crosspoint/applab.json"; }
   void toJson(JsonDocument& doc) const;

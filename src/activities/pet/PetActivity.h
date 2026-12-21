@@ -85,6 +85,8 @@ class PetActivity final : public Activity {
   int fastRefreshes_ = 0;
   Screen lastRendered_ = Screen::Room;
   bool firstRender_ = true;
+  uint32_t wifiJoinMs_ = 0;  // when the current background join started; 0 = none
+  uint8_t wifiAttempt_ = 0;
 
   // Penalties: ten kicks, the child shoots on even ones.
   int kick_ = 0;
@@ -114,6 +116,8 @@ class PetActivity final : public Activity {
   void kickBall(int side);
   void nextKick();
   void sleepNow();
+  void startWifi();
+  void pollWifi();
   void persist();
   std::string role() const;
 

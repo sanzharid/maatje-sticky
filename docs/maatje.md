@@ -22,7 +22,7 @@ right and wrong answers; **Geluid** on the home screen turns it off.
 
 1. **Gemini key**: Maatje uses App Lab's key (App Lab → settings, or the phone
    page `/applab` in File Transfer). Over USB, send `CMD:GEMINI_KEY <key>` on
-   the serial console. Model: App Lab's model (default `gemini-3.5-flash`).
+   the serial console. Model: App Lab's model (default `gemini-4-hydrogen`).
 2. **Wi-Fi**: the device's saved network. With none saved, the first request
    opens the Wi-Fi picker.
 3. **AI button**: Settings → Controls → *AI button: hold* → **Talk to Maatje**

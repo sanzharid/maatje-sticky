@@ -1,0 +1,43 @@
+name: Build the pet firmware
+description: Builds env sticky-maatje and puts firmware.bin, the full flash image and checksums in dist/
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: '3.14'
+    - uses: astral-sh/setup-uv@v7
+      with:
+        version: latest
+        enable-cache: false
+    - name: Install PlatformIO
+      shell: bash
+      run: |
+        echo "PLATFORMIO_CORE_DIR=$RUNNER_TEMP/.platformio" >> "$GITHUB_ENV"
+        uv pip install --system -U pioarduino==6.2.0 esptool
+    - name: Prepare platform tools
+      shell: bash
+      run: python scripts/patch_pioarduino_cache.py --prepare-platform
+    - uses: actions/cache@v4
+      with:
+        path: ${{ env.PLATFORMIO_CORE_DIR }}/.cache
+        key: pio-pet-${{ runner.os }}-${{ hashFiles('platformio.ini', 'scripts/patch_pioarduino_cache.py') }}
+        restore-keys: pio-pet-${{ runner.os }}-
+    - name: Build
+      shell: bash
+      run: |
+        set -euo pipefail
+        pio run -e sticky-maatje | tee pio.log
+        grep -E 'RAM:\s|Flash:\s' pio.log >> "$GITHUB_STEP_SUMMARY" || true
+    - name: Package
+      shell: bash
+      run: |
+        set -euo pipefail
+        out=.pio/build/sticky-maatje
+        boot_app0=$(find "$PLATFORMIO_CORE_DIR" -name boot_app0.bin | head -n 1)
+        mkdir -p dist
+        cp "$out/firmware.bin" dist/firmware.bin
+        python -m esptool --chip esp32s3 merge-bin -o dist/sticky-dragon-full.bin --flash-mode keep --flash-size keep \
+          0x0 "$out/bootloader.bin" 0x8000 "$out/partitions.bin" 0xe000 "$boot_app0" 0x10000 "$out/firmware.bin"
+        (cd dist && sha256sum firmware.bin sticky-dragon-full.bin > SHA256SUMS.txt)
+        cat dist/SHA256SUMS.txt

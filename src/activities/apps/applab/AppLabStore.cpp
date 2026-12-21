@@ -20,5 +20,6 @@ bool AppLabStore::fromJson(JsonVariantConst doc) {
   }
   const char* stored = doc["model"] | kDefaultModel;
   model = applab::isValidModel(stored) ? stored : kDefaultModel;
+  if (model == kOldDefaultModel) model = kDefaultModel;
   return true;
 }

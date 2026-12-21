@@ -469,11 +469,12 @@ bool HalGPIO::coldBootImpliesPowerButton() const {
   // boot, and plugging USB into an off device should charge-sleep, not boot.
   // Everything else boots on any cold boot: boards with no USB detection at
   // all (M5Paper v1.1, PaperColor, Murphy, de-link) would misread USB and
-  // post-flash boots as battery button boots, and STAT-only boards like the
-  // EEGO A4 misread them the same way once the charger terminates at 100%
-  // (STAT inactive reads as "no USB").
+  // post-flash boots as battery button boots, and boards without a dedicated
+  // digital USB-detect line (EEGO A4, Sticky) misread them the same way once
+  // the charger terminates at 100% (charging inactive reads as "no USB"),
+  // which also sends physical reset-button presses straight back to sleep.
   // The Metalio sleeps powered off and only its button turns it back on.
-  return isXteinkDevice() || BoardConfig::isPaperMono() || BoardConfig::isSticky() || BoardConfig::isMetalioEInk4();
+  return isXteinkDevice() || BoardConfig::isPaperMono() || BoardConfig::isMetalioEInk4();
 }
 
 HalGPIO::WakeupReason HalGPIO::getWakeupReason() const {

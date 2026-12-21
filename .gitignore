@@ -38,3 +38,11 @@ weread_apikey*.bin
 sdkconfig.sticky
 sdkconfig.x4pro
 flake.*
+
+# Secrets and device backups: the Gemini key and Wi-Fi passwords live on the
+# device's SD card, never in this repo. Flash dumps contain them, so keep those out.
+.env
+.env.*
+secrets.*
+*backup*.bin
+sticky-backup*/

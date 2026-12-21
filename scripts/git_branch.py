@@ -85,8 +85,11 @@ def inject_version(env):
         return
 
     project_dir = env['PROJECT_DIR']
+    # A firmware with its own release line (the pet: custom_firmware_version)
+    # versions itself; everything else follows [crosspoint] version.
+    base_version = env.GetProjectOption('custom_firmware_version', None) or get_base_version(project_dir)
     version_string = version_for(
-        get_base_version(project_dir), None, mode, 'global', get_git_short_sha(project_dir),
+        base_version, None, mode, 'global', get_git_short_sha(project_dir),
         get_git_branch(project_dir) if mode == 'dev' else 'unknown',
     )
 

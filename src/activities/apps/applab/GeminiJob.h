@@ -10,7 +10,7 @@ namespace applab {
 // between the task and the activity (either may finish first).
 struct GeminiJob {
   enum class State : uint8_t { Running, Done, Failed };
-  enum class Error : uint8_t { None, Unreachable, Cancelled, NoMemory, TooLarge };
+  enum class Error : uint8_t { None, Unreachable, Cancelled, NoMemory, TooLarge, NoDns };
 
   // Inputs (written before start, read-only afterwards).
   std::string url;

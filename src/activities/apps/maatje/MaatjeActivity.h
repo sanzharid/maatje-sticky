@@ -52,6 +52,9 @@ class MaatjeActivity final : public Activity {
 
   // Pet firmware: who Maatje plays (name, stage, mood), sent with every request.
   static void setPetRole(const std::string& role);
+  // Pet firmware: how the pet looks (pet::Stage) and its name, so Maatje's
+  // screens show the dragon instead of the round mascot.
+  static void setPetLook(int stage, const std::string& name);
   static PetStats takePetStats();
 
   // Serial test hooks (CMD:MAATJE...): a tap at logical coordinates and a typed
@@ -96,6 +99,7 @@ class MaatjeActivity final : public Activity {
     Theme2,
     Theme3,
     Sound,
+    Clear,
   };
   struct Button {
     Rect rect;
@@ -109,6 +113,7 @@ class MaatjeActivity final : public Activity {
   // --- state (mutated under RenderLock, read by render()) ---
   const Launch launch_;
   const Start start_;
+  bool clearArmed_ = false;  // Clear tapped once: the next tap wipes the chat
   bool finishing_ = false;
   MaatjeStore store_;
   Screen screen_ = Screen::Home;
@@ -147,6 +152,11 @@ class MaatjeActivity final : public Activity {
   Request lastRequest_ = Request::None;
   bool ownsWifi_ = false;
   uint32_t wifiDeadlineMs_ = 0;
+  bool wifiRetried_ = false;
+  // A joke or riddle asked online: if the request fails, tell a built-in one.
+  enum class OfflineChat : uint8_t { None, Joke, Riddle };
+  OfflineChat offlineChat_ = OfflineChat::None;
+  uint8_t wifiAttempt_ = 0;
 
   // Input
   void handleButtons();
@@ -177,11 +187,18 @@ class MaatjeActivity final : public Activity {
   void pollJob();
   void onReply(Request kind, const std::string& text);
   void fail(const std::string& message);
+  // Offline play (MaatjeOffline): a quiz round without Gemini, a built-in joke.
+  bool online() const;
+  bool startOfflineQuiz();
+  void cacheQuizRound(const std::vector<maatje::QuizQuestion>& round);
+  void tellOffline(OfflineChat kind);
   void cancelWork();
   void releaseWork();
 
   // Wi-Fi
   bool ensureWifi();
+  bool joinWifi();
+  void waitForWifi();
   void openWifiPicker();
   void pollWifi();
   void teardownWifi();
@@ -200,6 +217,10 @@ class MaatjeActivity final : public Activity {
   void drawButton(const Button& button) const;
   void drawTileIcon(Btn id, int cx, int cy, int size) const;
   void drawMascot(int cx, int cy, int r, bool happy) const;
+  bool petLook() const;
+  void drawPetBusy(const Rect& area) const;
+  const char* speakerName() const;
+  void clearChat();
   void drawStar(int cx, int cy, int r, bool filled) const;
   void fillCircle(int cx, int cy, int r, bool black) const;
   int drawWrapped(int font, const Rect& rect, const std::string& text, bool centered, int maxLines,

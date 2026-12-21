@@ -26,7 +26,11 @@ powershell -ExecutionPolicy Bypass -File tools\sticky\build-windows.ps1 -Env sti
 - **Play**: Penalties (five kicks each; the pet keeps goal, then shoots and
   the child dives), Story (Maatje's choose-your-own adventure), Joke, Riddle.
 - **Chat**: Maatje's chat, as the pet: Gemini is told the pet's name, stage
-  and mood. Hold the AI button to talk to it from the room.
+  and mood. Hold the AI button to talk to it from the room. The pet itself
+  (its name, the dragon) answers: it thinks with a thought cloud, listens
+  with its excited pose. **Wissen** (top right, tap twice) clears the
+  conversation; what the pet remembers about the child (`profiel.txt`, facts)
+  stays.
 - **Sleep**: puts the device to sleep. The panel shows the pet asleep; the AI
   button wakes it. The normal auto-sleep timeout does the same.
 - **Growing**: Baby, Pupil (25 XP and 1 day), Junior (90 XP, 4 days),
@@ -58,8 +62,17 @@ Recovery: the usual Up + power at boot opens the SD firmware picker.
 ## Serial test hooks
 
 `CMD:PET_TAP x y` (room, menus, penalties), `CMD:PARENT_TAP x y`,
-`CMD:PET_PARENT`, `CMD:PET_RESET`, plus Maatje's `CMD:MAATJE_TAP`,
+`CMD:PET_PARENT`, `CMD:PET_RESET`, `CMD:GEMINI_MODEL [id]` (set or show the model), plus Maatje's `CMD:MAATJE_TAP`,
 `CMD:MAATJE_SAY` and `CMD:SCREENSHOT` (see [maatje.md](maatje.md)).
+`PET_TAP -1 -1` and `MAATJE_TAP -1 -1` log the buttons on the current screen
+(`BTN screen=… id=… x=… y=…`), and `CMD:CRASH_REPORT` prints
+`/crash_report.txt` from the card.
+
+`python tools/sticky/pet_soak.py --rounds 3` uses these to go through every
+screen (jokes, riddles, the four quizzes, penalties, a story, chat, the parent
+screen) round after round, times each step, and on a crash waits for the
+reboot and saves the crash report next to the serial log and screenshots.
+`--crash-report` only prints the report.
 
 Code: `src/activities/pet/` (PetModel is plain logic with host tests in
 `test/pet_model`).

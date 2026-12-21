@@ -6,8 +6,10 @@
 #include <Logging.h>
 #include <WiFi.h>
 
+#include <algorithm>
 #include <cstdio>
 
+#include "NetworkStartup.h"
 #include "PetStore.h"
 #include "WifiCredentialStore.h"
 #include "activities/apps/applab/AppLabStore.h"
@@ -15,6 +17,7 @@
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "fontIds.h"
+#include "network/PetOta.h"
 
 namespace {
 
@@ -61,6 +64,8 @@ void PetParentActivity::onExit() {
 }
 
 void PetParentActivity::loop() {
+  pollUpdate();
+  if (petota::status().state == petota::State::Installing) return;  // don't leave mid-install
   if (tapPending) {
     tapPending = false;
     for (const Button& b : layout()) {
@@ -98,6 +103,9 @@ void PetParentActivity::press(const Btn id) {
     case Btn::Phone:
       activityManager.goToFileTransfer();
       break;
+    case Btn::Update:
+      pressUpdate();
+      break;
     case Btn::Firmware:
       activityManager.replaceActivityWith<SdFirmwareUpdateActivity>(false);
       break;
@@ -130,13 +138,118 @@ void PetParentActivity::press(const Btn id) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Online update (PetOta)
+
+void PetParentActivity::pressUpdate() {
+  const petota::Status st = petota::status();
+  if (petota::busy() || otaWaitingWifi_) return;
+  if (st.state == petota::State::Done) {
+    LOG_INF("PET", "Restarting into the update");
+    ESP.restart();
+    return;
+  }
+  if (st.state == petota::State::Available) {
+    petota::startInstall();
+    requestUpdate();
+    return;
+  }
+  otaWifiFailed_ = false;
+  if (WiFi.status() == WL_CONNECTED) {
+    petota::startCheck();
+    requestUpdate();
+    return;
+  }
+  if (WIFI_STORE.getCredentialCount() == 0) {
+    // Nothing saved: let the parent pick a network, then tap Update again.
+    ownsWifi_ = true;
+    startActivityForResultWith<WifiSelectionActivity>([](const ActivityResult&) {});
+    return;
+  }
+  WiFi.persistent(false);
+  if (!NetworkStartup::setMode(renderer, WIFI_STA) || !NetworkStartup::beginSavedNetwork(0)) {
+    otaWifiFailed_ = true;
+    requestUpdate();
+    return;
+  }
+  ownsWifi_ = true;
+  otaWaitingWifi_ = true;
+  otaWifiAttempt_ = 0;
+  otaWifiTryMs_ = millis();
+  // Every saved network gets a turn (the last one used may be a phone hotspot
+  // that isn't around), so allow time for all of them.
+  otaWifiDeadline_ = millis() + 10000UL * std::max<size_t>(2, WIFI_STORE.getCredentialCount()) + 5000;
+  requestUpdate();
+}
+
+void PetParentActivity::pollUpdate() {
+  if (otaWaitingWifi_) {
+    if (WiFi.status() == WL_CONNECTED) {
+      otaWaitingWifi_ = false;
+      petota::startCheck();
+      requestUpdate();
+    } else if (static_cast<long>(millis() - otaWifiDeadline_) >= 0) {
+      otaWaitingWifi_ = false;
+      otaWifiFailed_ = true;
+      requestUpdate();
+    } else if (millis() - otaWifiTryMs_ > 10000 && WIFI_STORE.getCredentialCount() > 1) {
+      otaWifiTryMs_ = millis();
+      NetworkStartup::beginSavedNetwork(++otaWifiAttempt_);
+    }
+    return;
+  }
+  // Redraw when the state changes, and at most every 2 s for progress (e-ink).
+  const petota::Status st = petota::status();
+  const auto state = static_cast<uint8_t>(st.state);
+  const bool progressed = st.state == petota::State::Installing && st.percent != otaShownPercent_ &&
+                          millis() - otaLastRedraw_ > 2000;
+  if (state != otaShownState_ || progressed) {
+    otaShownState_ = state;
+    otaShownPercent_ = st.percent;
+    otaLastRedraw_ = millis();
+    requestUpdate();
+  }
+}
+
+const char* PetParentActivity::updateLabel(char* buffer, const size_t size) const {
+  if (otaWaitingWifi_) return tr(STR_PET_OTA_WIFI);
+  if (otaWifiFailed_) return tr(STR_PET_OTA_FAILED);
+  const petota::Status st = petota::status();
+  switch (st.state) {
+    case petota::State::Idle:
+      return tr(STR_PET_PARENT_UPDATE);
+    case petota::State::Checking:
+      return tr(STR_PET_OTA_CHECKING);
+    case petota::State::UpToDate:
+      return tr(STR_PET_OTA_LATEST);
+    case petota::State::Available:
+      snprintf(buffer, size, tr(STR_PET_OTA_INSTALL), st.latest.c_str());
+      return buffer;
+    case petota::State::Installing:
+      snprintf(buffer, size, tr(STR_PET_OTA_PROGRESS), st.percent);
+      return buffer;
+    case petota::State::Done:
+      return tr(STR_PET_OTA_DONE);
+    case petota::State::Failed:
+      return tr(STR_PET_OTA_FAILED);
+  }
+  return tr(STR_PET_PARENT_UPDATE);
+}
+
 std::vector<PetParentActivity::Button> PetParentActivity::layout() const {
   std::vector<Button> out;
-  out.reserve(6);
+  out.reserve(7);
   const int w = renderer.getScreenWidth() - 2 * kMargin;
   int y = 92;
-  for (const Btn id : {Btn::Wifi, Btn::Phone, Btn::Firmware, Btn::Sound, Btn::Reset}) {
-    out.push_back(Button{Rect{kMargin, y, w, kRowH}, id});
+  for (const Btn id : {Btn::Wifi, Btn::Phone, Btn::Update, Btn::Sound, Btn::Reset}) {
+    if (id == Btn::Update) {
+      // Online update and SD-card firmware share a row.
+      const int half = (w - kGap) / 2;
+      out.push_back(Button{Rect{kMargin, y, half, kRowH}, Btn::Update});
+      out.push_back(Button{Rect{kMargin + half + kGap, y, w - half - kGap, kRowH}, Btn::Firmware});
+    } else {
+      out.push_back(Button{Rect{kMargin, y, w, kRowH}, id});
+    }
     y += kRowH + kGap;
   }
   const int h = renderer.getScreenHeight();
@@ -155,6 +268,7 @@ void PetParentActivity::render(RenderLock&&) {
   char back[64];
   snprintf(back, sizeof(back), tr(STR_PET_PARENT_BACK), name);
 
+  char updateText[64];
   const auto buttons = layout();
   for (const Button& b : buttons) {
     const Rect& r = b.rect;
@@ -174,8 +288,11 @@ void PetParentActivity::render(RenderLock&&) {
       case Btn::Phone:
         text = tr(STR_PET_PARENT_PHONE);
         break;
+      case Btn::Update:
+        text = updateLabel(updateText, sizeof(updateText));
+        break;
       case Btn::Firmware:
-        text = tr(STR_PET_PARENT_FIRMWARE);
+        text = tr(STR_PET_PARENT_SD);
         break;
       case Btn::Sound:
         text = sound_ ? tr(STR_PET_PARENT_SOUND_ON) : tr(STR_PET_PARENT_SOUND_OFF);
@@ -198,7 +315,7 @@ void PetParentActivity::render(RenderLock&&) {
 
   // Status lines between the list and Back.
   const int lh = renderer.getLineHeight(kSmallFont);
-  int y = buttons[4].rect.y + kRowH + 18;
+  int y = buttons[5].rect.y + kRowH + 18;  // below Reset
   char line[128];
   renderer.drawText(kSmallFont, kMargin, y,
                     APPLAB_STORE.hasKey() ? tr(STR_PET_PARENT_KEY_OK) : tr(STR_PET_PARENT_KEY_MISSING));

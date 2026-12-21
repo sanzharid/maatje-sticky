@@ -57,6 +57,7 @@
 #include "activities/apps/applab/AppLabFiles.h"
 #include "activities/apps/applab/AppLabProtocol.h"
 #include "activities/apps/applab/AppLabStore.h"
+#include "activities/apps/maatje/MaatjeStore.h"
 #include "activities/apps/hermes/HermesStore.h"
 #include "activities/apps/hermes/HermesWebUpdate.h"
 namespace web_zh_cn {
@@ -3506,6 +3507,11 @@ void CrossPointWebServer::handleAppLabPage() const {
   }
 }
 
+namespace {
+// Matches MaatjeStore's read limit for profiel.txt.
+constexpr size_t kMaxProfileBytes = 4000;
+}  // namespace
+
 void CrossPointWebServer::sendAppLabConfig() const {
   const auto& store = APPLAB_STORE;
   std::string pending;
@@ -3517,6 +3523,13 @@ void CrossPointWebServer::sendAppLabConfig() const {
   doc["hasKey"] = store.hasKey();
   doc["pendingPrompt"] = pending;
   doc["apMode"] = apMode;
+  // Maatje's profile (what the pet knows about the child). Its folder starts
+  // with a dot, so the file manager can't reach it: edit it here instead.
+  std::string profile;
+  if (Storage.exists(MaatjeStore::kProfilePath)) {
+    Storage.readFileToString("WEB", MaatjeStore::kProfilePath, kMaxProfileBytes, profile);
+  }
+  doc["profile"] = profile;
   String output;
   serializeJson(doc, output);
   server->send(200, "application/json", output);
@@ -3535,7 +3548,7 @@ void CrossPointWebServer::handlePostAppLab() {
     return;
   }
   const String body = server->arg("plain");
-  if (body.length() > applab::kMaxPromptBytes + hermesweb::kMaxBodyLength) {
+  if (body.length() > applab::kMaxPromptBytes + kMaxProfileBytes + hermesweb::kMaxBodyLength) {
     server->send(413, "text/plain", "Request too large");
     return;
   }
@@ -3572,6 +3585,18 @@ void CrossPointWebServer::handlePostAppLab() {
       return;
     }
     if (!applab::writePendingPrompt(prompt)) {
+      server->send(500, "text/plain", "Could not save to the SD card.");
+      return;
+    }
+  }
+  if (doc["profile"].is<const char*>()) {
+    const std::string profile = doc["profile"].as<const char*>();
+    if (profile.size() > kMaxProfileBytes) {
+      server->send(400, "text/plain", "The profile is too long (4000 characters at most).");
+      return;
+    }
+    Storage.ensureDirectoryExists(MaatjeStore::kFolder);
+    if (!Storage.writeFile(MaatjeStore::kProfilePath, String(profile.c_str()))) {
       server->send(500, "text/plain", "Could not save to the SD card.");
       return;
     }
