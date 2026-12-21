@@ -6,6 +6,7 @@
 #include <Logging.h>
 #include <WiFi.h>
 
+#include <algorithm>
 #include <cstdio>
 
 #include "NetworkStartup.h"
@@ -173,7 +174,11 @@ void PetParentActivity::pressUpdate() {
   }
   ownsWifi_ = true;
   otaWaitingWifi_ = true;
-  otaWifiDeadline_ = millis() + 20000;
+  otaWifiAttempt_ = 0;
+  otaWifiTryMs_ = millis();
+  // Every saved network gets a turn (the last one used may be a phone hotspot
+  // that isn't around), so allow time for all of them.
+  otaWifiDeadline_ = millis() + 10000UL * std::max<size_t>(2, WIFI_STORE.getCredentialCount()) + 5000;
   requestUpdate();
 }
 
@@ -187,6 +192,9 @@ void PetParentActivity::pollUpdate() {
       otaWaitingWifi_ = false;
       otaWifiFailed_ = true;
       requestUpdate();
+    } else if (millis() - otaWifiTryMs_ > 10000 && WIFI_STORE.getCredentialCount() > 1) {
+      otaWifiTryMs_ = millis();
+      NetworkStartup::beginSavedNetwork(++otaWifiAttempt_);
     }
     return;
   }

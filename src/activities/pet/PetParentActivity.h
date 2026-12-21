@@ -37,6 +37,8 @@ class PetParentActivity final : public Activity {
   bool otaWaitingWifi_ = false;
   bool otaWifiFailed_ = false;
   unsigned long otaWifiDeadline_ = 0;
+  unsigned long otaWifiTryMs_ = 0;  // when the current saved network was tried
+  size_t otaWifiAttempt_ = 0;
   unsigned long otaLastRedraw_ = 0;
   int otaShownPercent_ = -1;
   uint8_t otaShownState_ = 0;
