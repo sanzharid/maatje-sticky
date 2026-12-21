@@ -93,8 +93,11 @@ std::string cleanForDisplay(const std::string& text);
 // one): models tend to put the right answer first.
 void shuffleChoices(std::vector<QuizQuestion>& questions, uint32_t seed);
 
-// Locally generated sums for groep 5, `level` 1..5. `seed` drives the choices
-// so host tests are deterministic.
+// Locally generated sums, `level` 1..kMaxMathLevel: 1 is sums to 20, 5 the
+// tables with divisions, 6-8 bigger numbers, missing numbers, "keer gaat voor"
+// and three-number sums, with four closer choices. `seed` drives the choices so
+// host tests are deterministic. The fact ends with the right answer.
+constexpr int kMaxMathLevel = 8;
 std::vector<QuizQuestion> makeMathRound(int level, uint32_t seed, int count = 5);
 
 }  // namespace maatje

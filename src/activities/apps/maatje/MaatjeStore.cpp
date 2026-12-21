@@ -24,6 +24,9 @@ constexpr const char* kDefaultProfile =
 constexpr uint32_t kRankStars[] = {0, 15, 40, 80, 140, 220};
 constexpr int kRankCount = static_cast<int>(sizeof(kRankStars) / sizeof(kRankStars[0]));
 
+// Maths (made on the device) goes further than the Gemini quizzes.
+int maxLevel(const maatje::QuizTopic topic) { return topic == maatje::QuizTopic::Math ? maatje::kMaxMathLevel : 5; }
+
 void pushCapped(std::vector<std::string>& list, const std::string& value, const size_t cap) {
   if (value.empty()) return;
   list.erase(std::remove(list.begin(), list.end(), value), list.end());
@@ -58,7 +61,7 @@ void MaatjeStore::load() {
   JsonArrayConst levels = doc["levels"].as<JsonArrayConst>();
   for (int i = 0; i < kTopicCount; ++i) {
     const int value = levels[i] | static_cast<int>(level[i]);
-    level[i] = static_cast<uint8_t>(std::max(1, std::min(5, value)));
+    level[i] = static_cast<uint8_t>(std::max(1, std::min(maxLevel(static_cast<maatje::QuizTopic>(i)), value)));
     recent[i].clear();
     for (JsonVariantConst q : doc["recent"][i].as<JsonArrayConst>()) pushCapped(recent[i], q | "", kMaxRecent);
   }
@@ -114,7 +117,7 @@ void MaatjeStore::finishRound(const maatje::QuizTopic topic, const int correct, 
   if (i < 0 || i >= kTopicCount || total <= 0) return;
   ++roundsPlayed;
   if (correct * 5 >= total * 4) {
-    level[i] = static_cast<uint8_t>(std::min(5, level[i] + 1));
+    level[i] = static_cast<uint8_t>(std::min(maxLevel(topic), level[i] + 1));
   } else if (correct * 5 <= total * 2) {
     level[i] = static_cast<uint8_t>(std::max(1, level[i] - 1));
   }

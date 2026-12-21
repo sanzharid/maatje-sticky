@@ -115,12 +115,12 @@ TEST(MaatjeProtocol, ShuffleKeepsTheRightAnswer) {
 }
 
 TEST(MaatjeProtocol, MathRoundsAreCorrectAndDistinct) {
-  for (int level = 1; level <= 5; ++level) {
-    for (uint32_t seed = 1; seed < 40; ++seed) {
+  for (int level = 1; level <= maatje::kMaxMathLevel; ++level) {
+    for (uint32_t seed = 1; seed < 200; ++seed) {
       const auto round = maatje::makeMathRound(level, seed);
       ASSERT_EQ(round.size(), 5u);
       for (const auto& q : round) {
-        ASSERT_EQ(q.choices.size(), 3u);
+        ASSERT_EQ(q.choices.size(), level >= 6 ? 4u : 3u) << q.question;
         ASSERT_GE(q.answer, 0);
         std::vector<std::string> sorted = q.choices;
         std::sort(sorted.begin(), sorted.end());

@@ -3,6 +3,14 @@
 Releases are published from tags `v<version>` (see `docs/releases.md`). The
 section for a tag becomes its GitHub release notes.
 
+## v1.0.3
+
+- Harder maths: three new levels above the tables. Level 6 has sums to 1000, two-digit times
+  one-digit and divisions to 12; level 7 adds missing numbers ("? + 37 = 92"), "keer gaat voor"
+  ("3 + 4 x 5") and three-number sums; level 8 mixes in sums like 17 x 13. From level 6 there are
+  four answers, with the tempting mistakes (off by one or by ten) among them. The level still
+  goes up after a round with 4 or 5 right.
+
 ## v1.0.2
 
 - Online updates: a Sticky flashed with a locally built firmware refused releases ("Mislukt")
