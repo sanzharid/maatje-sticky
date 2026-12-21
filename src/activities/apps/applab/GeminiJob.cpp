@@ -8,6 +8,10 @@
 #include <freertos/task.h>
 
 #include <new>
+#include <string>
+
+#include "network/NetResolve.h"
+#include "network/WifiPowerSaveGuard.h"
 
 namespace applab {
 
@@ -26,7 +30,23 @@ constexpr int kReadChunk = 2048;
 // ESP-IDF's HTTP client over mbedTLS, not the SDK's wolfSSL client: it checks
 // the server certificate against the built-in root bundle *and* the hostname,
 // so the API key only ever reaches generativelanguage.googleapis.com.
+std::string hostOf(const std::string& url) {
+  size_t start = url.find("://");
+  start = start == std::string::npos ? 0 : start + 3;
+  const size_t end = url.find_first_of(":/", start);
+  return url.substr(start, end == std::string::npos ? std::string::npos : end - start);
+}
+
 void runRequest(GeminiJob& job) {
+  // Modem sleep stalls TLS on some access points (phone hotspots buffer badly
+  // for sleeping clients), so keep the radio awake for the whole exchange.
+  WifiPowerSaveGuard psGuard;
+  // A hotspot's DNS can fail while the link is up: fall back to public DNS.
+  if (!netresolve::ensureResolvable(hostOf(job.url).c_str())) {
+    job.error = job.cancel ? GeminiJob::Error::Cancelled : GeminiJob::Error::NoDns;
+    return;
+  }
+
   esp_http_client_config_t config = {};
   config.url = job.url.c_str();
   config.method = HTTP_METHOD_POST;
@@ -44,7 +64,16 @@ void runRequest(GeminiJob& job) {
   esp_http_client_set_header(client, "Content-Type", "application/json");
   esp_http_client_set_header(client, "x-goog-api-key", job.apiKey.c_str());
 
-  if (esp_http_client_open(client, static_cast<int>(job.body.size())) != ESP_OK) {
+  esp_err_t openErr = esp_http_client_open(client, static_cast<int>(job.body.size()));
+  if (openErr != ESP_OK && !job.cancel) {
+    // One retry: the first TLS handshake over a cellular link often times out.
+    LOG_ERR("APPLAB", "Gemini connect failed (%s), retrying", esp_err_to_name(openErr));
+    netresolve::logStationInfo("APPLAB");
+    delay(1000);
+    openErr = esp_http_client_open(client, static_cast<int>(job.body.size()));
+  }
+  if (openErr != ESP_OK) {
+    LOG_ERR("APPLAB", "Gemini connect failed (%s)", esp_err_to_name(openErr));
     job.error = job.cancel ? GeminiJob::Error::Cancelled : GeminiJob::Error::Unreachable;
     esp_http_client_cleanup(client);
     return;
