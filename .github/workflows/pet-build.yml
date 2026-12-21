@@ -1,0 +1,64 @@
+name: Pet firmware
+
+# Builds the Sticky Dragon (Maatje pet) firmware, runs the host tests that cover
+# the pet, and checks that no secrets slipped in. Releases: see pet-release.yml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pet-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Scan for keys, tokens and passwords
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build zlib1g-dev libcurl4-openssl-dev libssl-dev libsdl2-dev
+      - name: Configure
+        run: cmake -S test -B build/test -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build the pet tests
+        run: cmake --build build/test --target maatje_protocol_tests pet_model_tests applab_protocol_tests
+      - name: Run the pet tests
+        run: |
+          set -euo pipefail
+          for t in maatje_protocol_tests pet_model_tests applab_protocol_tests; do
+            "$(find build/test -type f -name "$t" | head -n 1)"
+          done
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/pet-firmware
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sticky-dragon-firmware
+          path: dist/*
+          if-no-files-found: error

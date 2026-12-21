@@ -1,3 +1,22 @@
+# Sticky Dragon
+
+**Sticky Dragon** (Maatje) is a hatch-and-raise pet for the
+[Seeed reTerminal Sticky](https://www.seeedstudio.com/sticky/) e-paper device, made for a young
+child. The egg hatches into a small dragon that gets hungry, bored and tired; the child feeds it
+with quizzes (maths, German words, football, fun facts), plays penalties and stories with it, and
+can talk to it with the AI button (Google Gemini). It is built on [CrossMux](https://github.com/0x1abin/crossmux)
+(environment `sticky-maatje`); the rest of this README is CrossMux's own.
+
+- **How it works:** [docs/maatje-pet.md](./docs/maatje-pet.md) and [docs/maatje.md](./docs/maatje.md)
+- **Install, releases and updates:** [docs/releases.md](./docs/releases.md) and the
+  [Releases page](https://github.com/sanzharid/maatje-sticky/releases)
+- **Offline:** maths, German vocabulary, jokes, riddles and earlier quiz rounds work without
+  internet; chat, stories and new Football/Fun-facts rounds need Wi-Fi and a Gemini key.
+- **Secrets:** nothing secret is in this repo. The Gemini API key is entered on the device's phone
+  page and Wi-Fi passwords in its Wi-Fi screen; both stay on the device's SD card.
+
+---
+
 # CrossMux
 
 **English** | [简体中文](./README.zh-CN.md)

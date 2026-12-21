@@ -1,0 +1,46 @@
+name: Pet release
+
+# Push a tag like v1.2.0 (it must match custom_firmware_version of
+# [env:sticky-maatje] in platformio.ini) to publish a GitHub Release with:
+#   firmware.bin              the app image; the pet's over-the-air updater
+#                             downloads this exact asset name
+#   sticky-dragon-full.bin    bootloader + partitions + app, flash at 0x0 over USB
+#   SHA256SUMS.txt
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Check the tag matches the firmware version
+        run: |
+          set -euo pipefail
+          version=$(python3 - <<'PY'
+          import configparser
+          c = configparser.ConfigParser()
+          c.read('platformio.ini', encoding='utf-8')
+          print(c.get('env:sticky-maatje', 'custom_firmware_version'))
+          PY
+          )
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match custom_firmware_version $version" >&2
+            exit 1
+          fi
+      - uses: ./.github/actions/pet-firmware
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes=$(python3 scripts/pet_release_notes.py "$GITHUB_REF_NAME")
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Sticky Dragon $GITHUB_REF_NAME" --notes "$notes"
