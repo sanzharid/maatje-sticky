@@ -54,6 +54,13 @@
       </div>
 
       <div class="card">
+        <h2>Profile (Sticky Dragon)</h2>
+        <label for="profile">What the pet knows about your child</label>
+        <textarea id="profile" maxlength="4000" placeholder="Ze is 8 jaar en zit in groep 5. Ze houdt van paarden en tekenen."></textarea>
+        <p class="hint">A few sentences, in Dutch: age, class, hobbies, what they are learning. It is sent to Gemini with every request, so leave out surnames, addresses and school names.</p>
+      </div>
+
+      <div class="card">
         <h2>Next app</h2>
         <label for="prompt">Describe the app you want</label>
         <textarea id="prompt" maxlength="2000" placeholder="A pomodoro timer with big digits, a start/pause button and a count of finished sessions"></textarea>
@@ -80,6 +87,7 @@
         el('model').value = config.model === config.defaultModel ? '' : config.model;
         el('model').placeholder = config.defaultModel;
         el('prompt').value = config.pendingPrompt;
+        el('profile').value = config.profile || '';
         el('keyHint').textContent = config.hasKey ? 'A key is saved. Leave blank to keep it.' : 'No key saved yet.';
         el('apWarning').hidden = !config.apMode;
       }
@@ -92,7 +100,7 @@
 
       el('form').addEventListener('submit', async (event) => {
         event.preventDefault();
-        const body = { model: el('model').value, prompt: el('prompt').value };
+        const body = { model: el('model').value, prompt: el('prompt').value, profile: el('profile').value };
         // A blank key field means "keep the saved key", so it is left out of the request.
         if (el('geminiKey').value) body.geminiKey = el('geminiKey').value;
 
@@ -101,7 +109,7 @@
           const res = await fetch('/api/applab', { method: 'POST', body: JSON.stringify(body) });
           if (!res.ok) throw new Error(await res.text());
           showConfig(await res.json());
-          showStatus('Saved. Open App Lab on the device.', true);
+          showStatus('Saved.', true);
         } catch (error) {
           showStatus(error.message, false);
         } finally {
