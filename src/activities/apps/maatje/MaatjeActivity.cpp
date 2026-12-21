@@ -11,6 +11,8 @@
 #include <cstdio>
 
 #include "CrossPointSettings.h"
+#include "HalStorage.h"
+#include "MaatjeOffline.h"
 #include "MaatjeSound.h"
 #include "NetworkStartup.h"
 #include "WifiCredentialStore.h"
@@ -393,9 +395,19 @@ void MaatjeActivity::press(const Btn id) {
       openKeyboard();
       break;
     case Btn::Joke:
+      if (!online()) {
+        tellOffline(OfflineChat::Joke);
+        break;
+      }
+      offlineChat_ = OfflineChat::Joke;
       sendChatText(tr(STR_MAATJE_ASK_JOKE), "Vertel me een grappige mop voor kinderen.");
       break;
     case Btn::Riddle:
+      if (!online()) {
+        tellOffline(OfflineChat::Riddle);
+        break;
+      }
+      offlineChat_ = OfflineChat::Riddle;
       sendChatText(tr(STR_MAATJE_ASK_RIDDLE),
                    "Geef me een raadsel. Vertel het antwoord nog niet, dat vraag ik straks.");
       break;
@@ -589,6 +601,8 @@ void MaatjeActivity::startQuiz(const maatje::QuizTopic topic) {
     requestUpdate();
     return;
   }
+  // No internet right now: play from the device instead of making the child wait.
+  if (!online() && startOfflineQuiz()) return;
   if (!APPLAB_STORE.hasKey()) {
     fail(tr(STR_MAATJE_ERR_NO_KEY));
     return;
@@ -792,6 +806,7 @@ void MaatjeActivity::onReply(const Request kind, const std::string& text) {
       if (!reply.remember.empty()) store_.rememberFact(reply.remember);
       store_.save();
       ++petStats.chats;
+      offlineChat_ = OfflineChat::None;
       if (store_.sound) maatje::playTune(maatje::Tune::Tap);
       break;
     }
@@ -802,6 +817,7 @@ void MaatjeActivity::onReply(const Request kind, const std::string& text) {
         return;
       }
       maatje::shuffleChoices(questions, esp_random());
+      cacheQuizRound(questions);
       RenderLock lock(*this);
       questions_ = std::move(questions);
       questionIndex_ = 0;
@@ -837,6 +853,14 @@ void MaatjeActivity::onReply(const Request kind, const std::string& text) {
 }
 
 void MaatjeActivity::fail(const std::string& message) {
+  // An online quiz round or joke that didn't work: play an offline one instead.
+  if (screen_ == Screen::Quiz && questions_.empty() && startOfflineQuiz()) return;
+  if (offlineChat_ != OfflineChat::None) {
+    const OfflineChat kind = offlineChat_;
+    offlineChat_ = OfflineChat::None;
+    tellOffline(kind);
+    return;
+  }
   RenderLock lock(*this);
   if (screen_ == Screen::Chat || screen_ == Screen::Home) {
     // Chat and Home show problems as a Maatje line in the chat.
@@ -848,6 +872,73 @@ void MaatjeActivity::fail(const std::string& message) {
     error_ = message;
   }
   lock.unlock();
+  requestUpdate();
+}
+
+// ---------------------------------------------------------------------------
+// Offline play
+
+bool MaatjeActivity::online() const { return APPLAB_STORE.hasKey() && WiFi.status() == WL_CONNECTED; }
+
+namespace {
+std::string quizCachePath(const maatje::QuizTopic topic) {
+  return std::string(MaatjeStore::kFolder) + "/quiz" + std::to_string(static_cast<int>(topic)) + ".json";
+}
+constexpr size_t kMaxQuizCacheBytes = 24 * 1024;
+}  // namespace
+
+bool MaatjeActivity::startOfflineQuiz() {
+  const int level = store_.level[static_cast<int>(topic_)];
+  std::vector<maatje::QuizQuestion> round;
+  std::string cache;
+  const std::string path = quizCachePath(topic_);
+  if (Storage.exists(path.c_str())) Storage.readFileToString("MAATJE", path, kMaxQuizCacheBytes, cache);
+  if (topic_ == maatje::QuizTopic::German) {
+    // Mostly the built-in word list; now and then a round Gemini made earlier.
+    if (esp_random() % 3 != 0 || !maatje::offline::pickFromCache(cache, esp_random(), round)) {
+      round = maatje::offline::makeGermanRound(level, esp_random());
+    }
+  } else if (topic_ == maatje::QuizTopic::Math) {
+    round = maatje::makeMathRound(level, esp_random());
+  } else if (!maatje::offline::pickFromCache(cache, esp_random(), round)) {
+    return false;  // Football and Fun facts need at least one earlier online round
+  }
+  if (round.empty()) return false;
+  LOG_INF("MAATJE", "Offline quiz round, topic %d", static_cast<int>(topic_));
+  RenderLock lock(*this);
+  questions_ = std::move(round);
+  questionIndex_ = 0;
+  answered_ = -1;
+  error_.clear();
+  lock.unlock();
+  requestUpdate();
+  return true;
+}
+
+void MaatjeActivity::cacheQuizRound(const std::vector<maatje::QuizQuestion>& round) {
+  if (topic_ == maatje::QuizTopic::Math || round.empty()) return;
+  const std::string path = quizCachePath(topic_);
+  std::string cache;
+  if (Storage.exists(path.c_str())) Storage.readFileToString("MAATJE", path, kMaxQuizCacheBytes, cache);
+  const std::string updated = maatje::offline::addToCache(cache, round);
+  if (!Storage.writeFile(path.c_str(), String(updated.c_str()))) LOG_ERR("MAATJE", "Cannot write the quiz cache");
+}
+
+void MaatjeActivity::tellOffline(const OfflineChat kind) {
+  const std::string line = kind == OfflineChat::Joke ? std::string(maatje::offline::joke(esp_random()))
+                                                     : maatje::offline::riddle(esp_random());
+  RenderLock lock(*this);
+  screen_ = Screen::Chat;
+  const std::string asked = kind == OfflineChat::Joke ? tr(STR_MAATJE_ASK_JOKE) : tr(STR_MAATJE_ASK_RIDDLE);
+  // After a failed online try the child's question is already in the chat.
+  if (chat_.empty() || !chat_.back().fromChild || chat_.back().text != asked) chat_.push_back(ChatLine{true, asked});
+  chat_.push_back(ChatLine{false, line});
+  while (chat_.size() > kMaxChatLines) chat_.erase(chat_.begin());
+  chatScroll_ = 0;
+  error_.clear();
+  lock.unlock();
+  ++petStats.chats;
+  if (store_.sound) maatje::playTune(maatje::Tune::Tap);
   requestUpdate();
 }
 
@@ -869,6 +960,7 @@ void MaatjeActivity::releaseWork() {
 
 void MaatjeActivity::cancelWork() {
   releaseWork();
+  offlineChat_ = OfflineChat::None;
   {
     RenderLock lock(*this);
     phase_ = Phase::Idle;
@@ -964,7 +1056,19 @@ void MaatjeActivity::pollWifi() {
       }
     }
     LOG_ERR("MAATJE", "Wi-Fi association timed out (status %d)", static_cast<int>(WiFi.status()));
+    if (screen_ == Screen::Quiz && questions_.empty()) {
+      // No internet after all: play a round from the device instead.
+      releaseWork();
+      {
+        RenderLock lock(*this);
+        phase_ = Phase::Idle;
+      }
+      if (SETTINGS.bluetoothEnabled) teardownWifi();
+      if (startOfflineQuiz()) return;
+    }
+    const OfflineChat pendingJoke = offlineChat_;
     cancelWork();
+    offlineChat_ = pendingJoke;  // fail() tells a built-in one instead
     fail(tr(STR_WIFI_CONN_FAILED));
   }
 }

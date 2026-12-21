@@ -153,6 +153,9 @@ class MaatjeActivity final : public Activity {
   bool ownsWifi_ = false;
   uint32_t wifiDeadlineMs_ = 0;
   bool wifiRetried_ = false;
+  // A joke or riddle asked online: if the request fails, tell a built-in one.
+  enum class OfflineChat : uint8_t { None, Joke, Riddle };
+  OfflineChat offlineChat_ = OfflineChat::None;
   uint8_t wifiAttempt_ = 0;
 
   // Input
@@ -184,6 +187,11 @@ class MaatjeActivity final : public Activity {
   void pollJob();
   void onReply(Request kind, const std::string& text);
   void fail(const std::string& message);
+  // Offline play (MaatjeOffline): a quiz round without Gemini, a built-in joke.
+  bool online() const;
+  bool startOfflineQuiz();
+  void cacheQuizRound(const std::vector<maatje::QuizQuestion>& round);
+  void tellOffline(OfflineChat kind);
   void cancelWork();
   void releaseWork();
 
