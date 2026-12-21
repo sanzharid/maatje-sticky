@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "MaatjeChats.h"
 #include "MaatjeProtocol.h"
 #include "MaatjeStore.h"
 #include "activities/Activity.h"
@@ -69,7 +70,7 @@ class MaatjeActivity final : public Activity {
   bool preventAutoSleep() override { return phase_ != Phase::Idle; }
 
  private:
-  enum class Screen : uint8_t { Home, Chat, Quiz, QuizDone, StoryPick, Story };
+  enum class Screen : uint8_t { Home, Chat, Chats, Quiz, QuizDone, StoryPick, Story };
   enum class Phase : uint8_t { Idle, WifiConnecting, Thinking, Recording };
   enum class Request : uint8_t { None, Chat, Quiz, Story };
 
@@ -99,8 +100,22 @@ class MaatjeActivity final : public Activity {
     Theme2,
     Theme3,
     Sound,
-    Clear,
+    Chats,    // the chat's "Gesprekken" button: the list of conversations
+    NewChat,  // a fresh conversation
+    Row0,     // conversations in the list (kChatRows of them)
+    Row1,
+    Row2,
+    Row3,
+    Row4,
+    Row5,
+    Del0,     // their delete buttons
+    Del1,
+    Del2,
+    Del3,
+    Del4,
+    Del5,
   };
+  static constexpr int kChatRows = 6;
   struct Button {
     Rect rect;
     Btn id;
@@ -113,7 +128,7 @@ class MaatjeActivity final : public Activity {
   // --- state (mutated under RenderLock, read by render()) ---
   const Launch launch_;
   const Start start_;
-  bool clearArmed_ = false;  // Clear tapped once: the next tap wipes the chat
+  uint32_t deleteArmed_ = 0;  // conversation whose delete was tapped once (the next tap deletes it)
   bool finishing_ = false;
   MaatjeStore store_;
   Screen screen_ = Screen::Home;
@@ -124,9 +139,11 @@ class MaatjeActivity final : public Activity {
   std::string celebrate_;  // "New rank!" banner on Home, cleared on the next tap
 
   // Chat
-  std::vector<ChatLine> chat_;
-  int chatScroll_ = 0;  // lines scrolled up from the newest
-  int chatRows_ = 1;    // visible rows from the last render
+  std::vector<ChatLine> chat_;  // the open conversation
+  int chatScroll_ = 0;          // pixels scrolled up from the newest
+  int chatPage_ = 1;            // pixels one page scrolls, from the last render
+  maatje::chats::Index chatIndex_;
+  int chatsFirst_ = 0;  // first conversation shown in the list
   bool pushToTalk_ = false;
 
   // Quiz
@@ -220,7 +237,15 @@ class MaatjeActivity final : public Activity {
   bool petLook() const;
   void drawPetBusy(const Rect& area) const;
   const char* speakerName() const;
-  void clearChat();
+  // Conversations (MaatjeChats)
+  void loadChats();
+  void openConversation(uint32_t id);
+  void newConversation();
+  void deleteConversation(uint32_t id);
+  void saveConversation();
+  void openChatList();
+  int chatListRows() const;
+  void drawChatList(const std::vector<Button>& buttons) const;
   void drawStar(int cx, int cy, int r, bool filled) const;
   void fillCircle(int cx, int cy, int r, bool black) const;
   int drawWrapped(int font, const Rect& rect, const std::string& text, bool centered, int maxLines,
