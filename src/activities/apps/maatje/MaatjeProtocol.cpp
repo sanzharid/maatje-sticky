@@ -434,54 +434,173 @@ void shuffleChoices(std::vector<QuizQuestion>& questions, const uint32_t seed) {
   }
 }
 
+namespace {
+
+std::string num(const int n) { return std::to_string(n); }
+
+// One sum: the question, its right answer, the worked answer shown afterwards,
+// and a hint of which wrong answers are tempting.
+struct Sum {
+  std::string question;
+  int answer = 0;
+  std::string fact;
+  int near = 10;  // how far the wrong choices may lie from the answer
+};
+
+Sum plus(Rng& rng, const int limit) {
+  const int a = rng.range(limit / 10 + 1, limit - limit / 10);
+  const int b = rng.range(1, limit - a);
+  return Sum{num(a) + " + " + num(b) + " = ?", a + b, num(a) + " + " + num(b) + " = " + num(a + b), limit > 100 ? 30 : 10};
+}
+
+Sum minus(Rng& rng, const int limit) {
+  const int a = rng.range(limit / 5, limit);
+  const int b = rng.range(1, a - 1);
+  return Sum{num(a) + " - " + num(b) + " = ?", a - b, num(a) + " - " + num(b) + " = " + num(a - b), limit > 100 ? 30 : 10};
+}
+
+Sum times(Rng& rng, const int lo, const int hi, const int maxB) {
+  const int a = rng.range(lo, hi);
+  const int b = rng.range(2, maxB);
+  return Sum{num(a) + " x " + num(b) + " = ?", a * b, num(a) + " x " + num(b) + " = " + num(a * b), std::max(3, a)};
+}
+
+Sum divide(Rng& rng, const int maxTable) {
+  const int b = rng.range(2, maxTable);
+  const int r = rng.range(2, maxTable);
+  return Sum{num(b * r) + " : " + num(b) + " = ?", r, num(b * r) + " : " + num(b) + " = " + num(r), 3};
+}
+
+// "? + 37 = 92" or "6 x ? = 54": find the missing number.
+Sum missing(Rng& rng) {
+  if (rng.range(0, 1)) {
+    const int a = rng.range(11, 89);
+    const int b = rng.range(11, 99 - a + 10);
+    const int c = a + b;
+    return Sum{"? + " + num(b) + " = " + num(c), a, num(a) + " + " + num(b) + " = " + num(c) + ", dus ? = " + num(a), 10};
+  }
+  const int a = rng.range(3, 12);
+  const int b = rng.range(3, 12);
+  return Sum{num(a) + " x ? = " + num(a * b), b, num(a) + " x " + num(b) + " = " + num(a * b) + ", dus ? = " + num(b), 3};
+}
+
+// "3 + 4 x 5": keersommen gaan voor.
+Sum order(Rng& rng) {
+  const int a = rng.range(2, 20);
+  const int b = rng.range(2, 9);
+  const int c = rng.range(2, 9);
+  if (rng.range(0, 1)) {
+    const int r = a + b * c;
+    return Sum{num(a) + " + " + num(b) + " x " + num(c) + " = ?", r,
+               "Eerst keer: " + num(b) + " x " + num(c) + " = " + num(b * c) + ", dan " + num(a) + " + " + num(b * c) + " = " + num(r), 8};
+  }
+  const int big = b * c + a;  // keeps the answer positive
+  const int r = big - b * c;
+  return Sum{num(big) + " - " + num(b) + " x " + num(c) + " = ?", r,
+             "Eerst keer: " + num(b) + " x " + num(c) + " = " + num(b * c) + ", dan " + num(big) + " - " + num(b * c) + " = " + num(r), 8};
+}
+
+// Three numbers in a row: "47 + 28 - 19".
+Sum chain(Rng& rng) {
+  const int a = rng.range(20, 80);
+  const int b = rng.range(11, 49);
+  const int c = rng.range(11, a + b - 1);
+  const int r = a + b - c;
+  return Sum{num(a) + " + " + num(b) + " - " + num(c) + " = ?", r,
+             num(a) + " + " + num(b) + " = " + num(a + b) + ", min " + num(c) + " = " + num(r), 10};
+}
+
+// Two-digit times one digit, or a bit bigger: "23 x 4", "15 x 12".
+Sum bigTimes(Rng& rng, const bool twoByTwo) {
+  const int a = rng.range(11, twoByTwo ? 25 : 49);
+  const int b = twoByTwo ? rng.range(11, 15) : rng.range(3, 9);
+  return Sum{num(a) + " x " + num(b) + " = ?", a * b, num(a) + " x " + num(b) + " = " + num(a * b), 10};
+}
+
+Sum makeSum(Rng& rng, const int lv) {
+  switch (lv) {
+    case 1:
+      return plus(rng, 20);
+    case 2:
+      return rng.range(0, 1) ? plus(rng, 100) : minus(rng, 100);
+    case 3: {
+      static constexpr int kEasy[] = {2, 3, 4, 5, 10};
+      if (rng.range(0, 2) == 0) return rng.range(0, 1) ? plus(rng, 100) : minus(rng, 100);
+      const int a = kEasy[rng.range(0, 4)];
+      const int b = rng.range(2, 10);
+      return Sum{num(a) + " x " + num(b) + " = ?", a * b, num(a) + " x " + num(b) + " = " + num(a * b), std::max(3, a)};
+    }
+    case 4:
+      return rng.range(0, 2) ? times(rng, 2, 10, 10) : minus(rng, 100);
+    case 5:
+      return rng.range(0, 1) ? times(rng, 3, 10, 10) : divide(rng, 10);
+    case 6:
+      switch (rng.range(0, 3)) {
+        case 0:
+          return bigTimes(rng, false);
+        case 1:
+          return divide(rng, 12);
+        case 2:
+          return plus(rng, 1000);
+        default:
+          return minus(rng, 1000);
+      }
+    case 7:
+      switch (rng.range(0, 3)) {
+        case 0:
+          return missing(rng);
+        case 1:
+          return order(rng);
+        case 2:
+          return times(rng, 6, 12, 12);
+        default:
+          return chain(rng);
+      }
+    default:
+      switch (rng.range(0, 4)) {
+        case 0:
+          return bigTimes(rng, true);
+        case 1:
+          return missing(rng);
+        case 2:
+          return order(rng);
+        case 3:
+          return divide(rng, 12);
+        default:
+          return chain(rng);
+      }
+  }
+}
+
+}  // namespace
+
 std::vector<QuizQuestion> makeMathRound(const int level, const uint32_t seed, const int count) {
   Rng rng{seed == 0 ? 0x9E3779B9u : seed};
-  const int lv = std::max(1, std::min(5, level));
+  const int lv = std::max(1, std::min(kMaxMathLevel, level));
+  // From level 6 there are four answers to pick from, and the wrong ones lie
+  // closer to the right one.
+  const size_t choices = lv >= 6 ? 4 : 3;
   std::vector<QuizQuestion> round;
   round.reserve(static_cast<size_t>(count));
   for (int n = 0; n < count; ++n) {
-    int a = 0;
-    int b = 0;
-    int result = 0;
-    char op = '+';
-    // Level 1: sums to 20. 2: + and - to 100. 3: tables 1-5 and 10.
-    // 4: all tables 1-10. 5: tables and divisions mixed.
-    int kind = 0;
-    if (lv == 1) kind = 0;
-    if (lv == 2) kind = rng.range(0, 1);
-    if (lv == 3 || lv == 4) kind = 2;
-    if (lv == 5) kind = rng.range(2, 3);
-    if (kind == 0) {
-      const int limit = lv == 1 ? 20 : 100;
-      a = rng.range(1, limit - 1);
-      b = rng.range(1, limit - a);
-      result = a + b;
-      op = '+';
-    } else if (kind == 1) {
-      a = rng.range(10, 100);
-      b = rng.range(1, a);
-      result = a - b;
-      op = '-';
-    } else if (kind == 2) {
-      static constexpr int kEasy[] = {1, 2, 3, 4, 5, 10};
-      a = lv == 3 ? kEasy[rng.range(0, 5)] : rng.range(2, 10);
-      b = rng.range(1, 10);
-      result = a * b;
-      op = 'x';
-    } else {
-      b = rng.range(2, 10);
-      result = rng.range(1, 10);
-      a = b * result;
-      op = ':';
-    }
-    QuizQuestion q;
-    q.question = std::to_string(a) + " " + op + " " + std::to_string(b) + " = ?";
+    const Sum sum = makeSum(rng, lv);
+    const int result = sum.answer;
     std::vector<int> options{result};
-    const int spread = op == 'x' || op == ':' ? std::max(2, b) : 10;
+    // Tempting mistakes first: off by one, or by ten.
+    const int spread = lv >= 6 ? std::max(2, sum.near / 2) : sum.near;
+    const int tempting[] = {result + 10, result - 10, result + 1, result - 1};
+    if (lv >= 6) {
+      for (const int t : tempting) {
+        if (options.size() < choices - 1 && t >= 0 && rng.range(0, 1) &&
+            std::find(options.begin(), options.end(), t) == options.end()) {
+          options.push_back(t);
+        }
+      }
+    }
     int guard = 0;
-    while (options.size() < 3 && guard++ < 50) {
+    while (options.size() < choices && guard++ < 60) {
       int wrong = result + (rng.range(0, 1) ? 1 : -1) * rng.range(1, spread);
-      if (guard > 30) wrong = result + static_cast<int>(options.size()) + guard;
+      if (guard > 40) wrong = result + static_cast<int>(options.size()) + guard;
       if (wrong < 0 || std::find(options.begin(), options.end(), wrong) != options.end()) continue;
       options.push_back(wrong);
     }
@@ -489,11 +608,13 @@ std::vector<QuizQuestion> makeMathRound(const int level, const uint32_t seed, co
     for (size_t i = options.size() - 1; i > 0; --i) {
       std::swap(options[i], options[static_cast<size_t>(rng.range(0, static_cast<int>(i)))]);
     }
+    QuizQuestion q;
+    q.question = sum.question;
     for (size_t i = 0; i < options.size(); ++i) {
       if (options[i] == result) q.answer = static_cast<int>(i);
       q.choices.push_back(std::to_string(options[i]));
     }
-    q.fact = std::to_string(a) + " " + op + " " + std::to_string(b) + " = " + std::to_string(result);
+    q.fact = sum.fact;
     round.push_back(std::move(q));
   }
   return round;
