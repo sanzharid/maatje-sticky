@@ -3,6 +3,14 @@
 Releases are published from tags `v<version>` (see `docs/releases.md`). The
 section for a tag becomes its GitHub release notes.
 
+## v1.0.2
+
+- Online updates: a Sticky flashed with a locally built firmware refused releases ("Mislukt")
+  because the two builds carry a different project name. Releases are now always accepted.
+- The parents' screen shows why an online update failed.
+- Chat: the pet's bubbles have four round corners, the conversation list rows are spaced out,
+  and leaving the chat frees the memory of the kept-open Gemini connection.
+
 ## v1.0.1
 
 - Chat looks like a messaging app: speech bubbles in a bigger font, the pet on the left and the

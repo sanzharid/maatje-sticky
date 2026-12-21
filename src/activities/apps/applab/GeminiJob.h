@@ -34,4 +34,8 @@ struct GeminiJob {
 // Starts the job; on success the task holds its own reference.
 bool startGeminiJob(GeminiJob* job);
 
+// Closes the connection kept open between requests (frees its TLS buffers).
+// Does nothing while a request is using it.
+void dropGeminiConnection();
+
 }  // namespace applab
