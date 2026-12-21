@@ -36,14 +36,19 @@ constexpr uint32_t kRequestTimeoutMs = 90000;
 constexpr uint8_t kMaxRecordSeconds = 15;
 constexpr uint32_t kMinRecordingSamples = 16000 / 3;  // ~0.33 s
 constexpr size_t kMaxTypedBytes = 400;
-constexpr size_t kMaxChatLines = 30;
+constexpr size_t kMaxChatLines = maatje::chats::kMaxLines;
 constexpr int kGap = 12;  // >= 6 px between controls (AGENTS rule 14)
 constexpr int kBigFont = NOTOSANS_18_FONT_ID;
 constexpr int kBodyFont = NOTOSANS_16_FONT_ID;
 constexpr int kButtonFont = NOTOSANS_16_FONT_ID;
 constexpr int kSmallFont = UI_12_FONT_ID;
 constexpr int kLabelFont = UI_10_FONT_ID;
-constexpr int kClearHeight = 40;  // the chat's Clear button
+constexpr int kTopButtonHeight = 40;  // the chat's Gesprekken / Nieuw buttons
+constexpr int kChatFont = NOTOSANS_18_FONT_ID;  // chat bubbles: big enough for a young reader
+constexpr const char* kChatsFolder = "/.crosspoint/maatje/chats";
+constexpr const char* kChatsIndex = "/.crosspoint/maatje/chats/index.json";
+constexpr size_t kMaxChatFileBytes = 64 * 1024;
+constexpr size_t kMaxChatIndexBytes = 8 * 1024;
 
 // Serial test hooks, consumed by the activity's loop (same task as the serial
 // reader in main.cpp, so no locking).
@@ -119,16 +124,145 @@ const char* MaatjeActivity::speakerName() const {
   return petLook() && !petName.empty() ? petName.c_str() : tr(STR_MAATJE_TITLE);
 }
 
-void MaatjeActivity::clearChat() {
+namespace {
+std::string chatPath(const uint32_t id) {
+  char path[64];
+  snprintf(path, sizeof(path), "%s/%u.json", kChatsFolder, static_cast<unsigned>(id));
+  return path;
+}
+
+bool writeText(const char* path, const std::string& text) {
+  if (Storage.writeFile(path, String(text.c_str()))) return true;
+  LOG_ERR("MAATJE", "Cannot write %s", path);
+  return false;
+}
+}  // namespace
+
+void MaatjeActivity::loadChats() {
+  namespace chats = maatje::chats;
+  Storage.ensureDirectoryExists(kChatsFolder);
+  chats::Index index;
+  std::string json;
+  const bool haveIndex = Storage.exists(kChatsIndex) &&
+                         Storage.readFileToString("MAATJE", kChatsIndex, kMaxChatIndexBytes, json) &&
+                         chats::parseIndex(json, index);
+  chats::Conversation open;
+  if (!haveIndex) {
+    // First start with conversations: the single chat so far becomes the first.
+    if (!store_.history.empty()) {
+      open.lines = store_.history;
+      open.context = store_.history;
+      index.current = index.next++;
+      chats::touch(index, index.current, open);
+      writeText(chatPath(index.current).c_str(), chats::serializeConversation(open));
+    }
+    writeText(kChatsIndex, chats::serializeIndex(index));
+  } else if (index.current != 0) {
+    json.clear();
+    if (!Storage.readFileToString("MAATJE", chatPath(index.current).c_str(), kMaxChatFileBytes, json) ||
+        !chats::parseConversation(json, open)) {
+      LOG_ERR("MAATJE", "Conversation %u unreadable, starting a new one", static_cast<unsigned>(index.current));
+      open = chats::Conversation{};
+      index.current = 0;
+    }
+  }
   RenderLock lock(*this);
+  chatIndex_ = std::move(index);
   chat_.clear();
+  for (const maatje::Turn& line : open.lines) chat_.push_back(ChatLine{line.fromChild, line.text});
   store_.history.clear();
+  for (const maatje::Turn& turn : open.context) store_.addHistory(turn.fromChild, turn.text);
   chatScroll_ = 0;
-  clearArmed_ = false;
-  lock.unlock();
+}
+
+void MaatjeActivity::saveConversation() {
+  namespace chats = maatje::chats;
+  if (chat_.empty()) return;
+  chats::Conversation conversation;
+  for (const ChatLine& line : chat_) conversation.lines.push_back(maatje::Turn{line.fromChild, line.text});
+  conversation.context = store_.history;
+  std::vector<uint32_t> dropped;
+  {
+    RenderLock lock(*this);
+    if (chatIndex_.current == 0) chatIndex_.current = chatIndex_.next++;
+    dropped = chats::touch(chatIndex_, chatIndex_.current, conversation);
+  }
+  writeText(chatPath(chatIndex_.current).c_str(), chats::serializeConversation(conversation));
+  for (const uint32_t id : dropped) Storage.remove(chatPath(id).c_str());
+  writeText(kChatsIndex, chats::serializeIndex(chatIndex_));
+}
+
+void MaatjeActivity::openConversation(const uint32_t id) {
+  namespace chats = maatje::chats;
+  if (id != chatIndex_.current) {
+    chats::Conversation conversation;
+    std::string json;
+    if (!Storage.readFileToString("MAATJE", chatPath(id).c_str(), kMaxChatFileBytes, json) ||
+        !chats::parseConversation(json, conversation)) {
+      LOG_ERR("MAATJE", "Conversation %u unreadable", static_cast<unsigned>(id));
+      return;
+    }
+    RenderLock lock(*this);
+    chatIndex_.current = id;
+    chat_.clear();
+    for (const maatje::Turn& line : conversation.lines) chat_.push_back(ChatLine{line.fromChild, line.text});
+    store_.history.clear();
+    for (const maatje::Turn& turn : conversation.context) store_.addHistory(turn.fromChild, turn.text);
+    lock.unlock();
+    writeText(kChatsIndex, chats::serializeIndex(chatIndex_));
+    store_.save();
+    LOG_INF("MAATJE", "Opened conversation %u", static_cast<unsigned>(id));
+  }
+  openChat();
+}
+
+void MaatjeActivity::newConversation() {
+  {
+    RenderLock lock(*this);
+    chatIndex_.current = 0;
+    chat_.clear();
+    store_.history.clear();
+  }
+  writeText(kChatsIndex, maatje::chats::serializeIndex(chatIndex_));
   store_.save();
-  LOG_INF("MAATJE", "Chat history cleared");
+  LOG_INF("MAATJE", "New conversation");
+  openChat();
+}
+
+void MaatjeActivity::deleteConversation(const uint32_t id) {
+  Storage.remove(chatPath(id).c_str());
+  RenderLock lock(*this);
+  const bool wasOpen = chatIndex_.current == id;
+  maatje::chats::remove(chatIndex_, id);
+  if (wasOpen) {
+    chat_.clear();
+    store_.history.clear();
+  }
+  deleteArmed_ = 0;
+  chatsFirst_ = std::max(0, std::min(chatsFirst_, static_cast<int>(chatIndex_.list.size()) - 1));
+  lock.unlock();
+  writeText(kChatsIndex, maatje::chats::serializeIndex(chatIndex_));
+  if (wasOpen) store_.save();
+  LOG_INF("MAATJE", "Deleted conversation %u", static_cast<unsigned>(id));
   requestUpdate();
+}
+
+void MaatjeActivity::openChatList() {
+  RenderLock lock(*this);
+  screen_ = Screen::Chats;
+  error_.clear();
+  deleteArmed_ = 0;
+  chatsFirst_ = 0;
+  lock.unlock();
+  requestUpdate();
+}
+
+int MaatjeActivity::chatListRows() const {
+  int rows = 0;
+  for (const Button& b : layout()) {
+    if (b.id >= Btn::Row0 && b.id <= Btn::Row5) ++rows;
+  }
+  return std::max(1, rows);
 }
 
 MaatjeActivity::PetStats MaatjeActivity::takePetStats() {
@@ -142,8 +276,7 @@ void MaatjeActivity::onEnter() {
   APPLAB_STORE.loadFromFile();
   store_.load();
   if (launch_ == Launch::Pet) store_.petRole = petRole;
-  chat_.clear();
-  for (const maatje::Turn& turn : store_.history) chat_.push_back(ChatLine{turn.fromChild, turn.text});
+  loadChats();
   lastTickMs_ = millis();
   if (launch_ == Launch::PushToTalk) beginPushToTalk();
   switch (start_) {
@@ -271,7 +404,9 @@ void MaatjeActivity::handleButtons() {
       cancelWork();
       return;
     }
-    if (screen_ != Screen::Home) {
+    if (screen_ == Screen::Chats) {
+      openChat();
+    } else if (screen_ != Screen::Home) {
       goHome();
     } else if (launch_ == Launch::PushToTalk || launch_ == Launch::Pet) {
       finish();
@@ -289,15 +424,16 @@ void MaatjeActivity::handleButtons() {
     }
     return;
   }
+  const bool back = mappedInput.wasReleased(Button::PageBack) || mappedInput.wasReleased(Button::Up) ||
+                    mappedInput.wasReleased(Button::Left);
+  const bool forward = mappedInput.wasReleased(Button::PageForward) || mappedInput.wasReleased(Button::Down) ||
+                       mappedInput.wasReleased(Button::Right);
   if (screen_ == Screen::Chat) {
-    const int page = std::max(1, chatRows_ - 1);
-    if (mappedInput.wasReleased(Button::PageBack) || mappedInput.wasReleased(Button::Up) ||
-        mappedInput.wasReleased(Button::Left)) {
-      scrollChat(page);
-    } else if (mappedInput.wasReleased(Button::PageForward) || mappedInput.wasReleased(Button::Down) ||
-               mappedInput.wasReleased(Button::Right)) {
-      scrollChat(-page);
-    }
+    if (back) scrollChat(chatPage_);
+    if (forward) scrollChat(-chatPage_);
+  } else if (screen_ == Screen::Chats) {
+    if (back) scrollChat(-1);
+    if (forward) scrollChat(1);
   }
 }
 
@@ -308,13 +444,14 @@ void MaatjeActivity::handleTouch() {
     tap(x, y);
     return;
   }
-  if (screen_ != Screen::Chat) return;
+  if (screen_ != Screen::Chat && screen_ != Screen::Chats) return;
   const auto swipe = mappedInput.wasSwipe();
-  const int page = std::max(1, chatRows_ - 1);
+  // Swiping down shows what is above: older lines, or earlier conversations.
+  const int step = screen_ == Screen::Chat ? chatPage_ : -1;
   if (swipe == MappedInputManager::SwipeDir::Down) {
-    scrollChat(page);
+    scrollChat(step);
   } else if (swipe == MappedInputManager::SwipeDir::Up) {
-    scrollChat(-page);
+    scrollChat(-step);
   }
 }
 
@@ -329,9 +466,9 @@ void MaatjeActivity::tap(const int x, const int y) {
       return;
     }
   }
-  if (clearArmed_) {
+  if (deleteArmed_ != 0) {
     RenderLock lock(*this);
-    clearArmed_ = false;
+    deleteArmed_ = 0;
     lock.unlock();
     requestUpdate();
   }
@@ -350,20 +487,48 @@ void MaatjeActivity::press(const Btn id) {
     return;
   }
   if (store_.sound) maatje::playTune(maatje::Tune::Tap);
-  if (id != Btn::Clear && clearArmed_) {
+  const bool deleteButton = id >= Btn::Del0 && id <= Btn::Del5;
+  if (!deleteButton && deleteArmed_ != 0) {
     RenderLock lock(*this);
-    clearArmed_ = false;
+    deleteArmed_ = 0;
+  }
+  if (id >= Btn::Row0 && id <= Btn::Del5) {
+    const int slot = deleteButton ? static_cast<int>(id) - static_cast<int>(Btn::Del0)
+                                  : static_cast<int>(id) - static_cast<int>(Btn::Row0);
+    const size_t i = static_cast<size_t>(chatsFirst_ + slot);
+    if (i >= chatIndex_.list.size()) return;
+    const uint32_t chatId = chatIndex_.list[i].id;
+    if (!deleteButton) {
+      openConversation(chatId);
+    } else if (deleteArmed_ == chatId) {
+      deleteConversation(chatId);
+    } else {
+      RenderLock lock(*this);
+      deleteArmed_ = chatId;
+      lock.unlock();
+      requestUpdate();
+    }
+    return;
   }
   switch (id) {
-    case Btn::Clear:
-      if (clearArmed_) {
-        clearChat();
-      } else {
-        RenderLock lock(*this);
-        clearArmed_ = true;
-        lock.unlock();
-        requestUpdate();
-      }
+    case Btn::Chats:
+      openChatList();
+      break;
+    case Btn::NewChat:
+      newConversation();
+      break;
+    case Btn::Row0:
+    case Btn::Row1:
+    case Btn::Row2:
+    case Btn::Row3:
+    case Btn::Row4:
+    case Btn::Row5:
+    case Btn::Del0:
+    case Btn::Del1:
+    case Btn::Del2:
+    case Btn::Del3:
+    case Btn::Del4:
+    case Btn::Del5:
       break;
     case Btn::TileChat:
       openChat();
@@ -459,11 +624,21 @@ void MaatjeActivity::press(const Btn id) {
   }
 }
 
-void MaatjeActivity::scrollChat(const int lines) {
+void MaatjeActivity::scrollChat(const int amount) {
   RenderLock lock(*this);
-  const int next = std::max(0, chatScroll_ + lines);
-  if (next == chatScroll_) return;
-  chatScroll_ = next;  // render() clamps to the top
+  if (screen_ == Screen::Chats) {
+    // `amount` pages through the conversation list.
+    const int rows = chatListRows();
+    const int count = static_cast<int>(chatIndex_.list.size());
+    const int next = std::max(0, std::min(chatsFirst_ + amount * rows, std::max(0, count - 1)));
+    if (next == chatsFirst_ || next >= count) return;
+    chatsFirst_ = next;
+  } else {
+    // `amount` is in pixels up from the newest line.
+    const int next = std::max(0, chatScroll_ + amount);
+    if (next == chatScroll_) return;
+    chatScroll_ = next;  // render() clamps to the top
+  }
   lock.unlock();
   requestUpdate();
 }
@@ -515,6 +690,7 @@ void MaatjeActivity::sendChatText(const std::string& shown, const std::string& p
   }
   const std::string body = maatje::buildChatBody(store_.context(), store_.history, prompt);
   store_.addHistory(true, prompt);
+  saveConversation();
   send(Request::Chat, body);
 }
 
@@ -805,6 +981,7 @@ void MaatjeActivity::onReply(const Request kind, const std::string& text) {
       store_.addHistory(false, reply.reply);
       if (!reply.remember.empty()) store_.rememberFact(reply.remember);
       store_.save();
+      saveConversation();
       ++petStats.chats;
       offlineChat_ = OfflineChat::None;
       if (store_.sound) maatje::playTune(maatje::Tune::Tap);
@@ -937,6 +1114,7 @@ void MaatjeActivity::tellOffline(const OfflineChat kind) {
   chatScroll_ = 0;
   error_.clear();
   lock.unlock();
+  saveConversation();
   ++petStats.chats;
   if (store_.sound) maatje::playTune(maatje::Tune::Tap);
   requestUpdate();
@@ -1160,10 +1338,35 @@ std::vector<MaatjeActivity::Button> MaatjeActivity::layout() const {
           x += w + kGap;
         }
       }
-      if (phase_ == Phase::Idle && !chat_.empty()) {
-        const int cw = renderer.getTextWidth(kSmallFont, buttonLabel(Btn::Clear), EpdFontFamily::BOLD) + 36;
-        out.push_back(Button{Rect{c.x + c.width - cw, c.y + 6, cw, kClearHeight}, Btn::Clear});
+      if (phase_ == Phase::Idle) {
+        // Top row: the conversation list on the left, a new one on the right.
+        const int lw = renderer.getTextWidth(kSmallFont, buttonLabel(Btn::Chats), EpdFontFamily::BOLD) + 36;
+        out.push_back(Button{Rect{c.x, c.y, lw, kTopButtonHeight}, Btn::Chats});
+        if (!chat_.empty()) {
+          const int nw = renderer.getTextWidth(kSmallFont, buttonLabel(Btn::NewChat), EpdFontFamily::BOLD) + 36;
+          out.push_back(Button{Rect{c.x + c.width - nw, c.y, nw, kTopButtonHeight}, Btn::NewChat});
+        }
       }
+      break;
+    }
+    case Screen::Chats: {
+      out.push_back(Button{Rect{c.x, c.y, c.width, 54}, Btn::NewChat});
+      constexpr int kRowH = 66;
+      constexpr int kDelW = 64;
+      const int top = c.y + 54 + kGap + 4;
+      const int pager = 30;  // room for "1-6 van 9" under the rows
+      const int fit = std::max(1, (c.y + c.height - pager - top + kGap) / (kRowH + kGap));
+      const int rows = std::min(fit, kChatRows);
+      const int count = static_cast<int>(chatIndex_.list.size());
+      for (int i = 0; i < rows && chatsFirst_ + i < count; ++i) {
+        const int y = top + i * (kRowH + kGap);
+        out.push_back(Button{Rect{c.x, y, c.width - kDelW - kGap, kRowH},
+                             static_cast<Btn>(static_cast<int>(Btn::Row0) + i)});
+        out.push_back(Button{Rect{c.x + c.width - kDelW, y, kDelW, kRowH},
+                             static_cast<Btn>(static_cast<int>(Btn::Del0) + i)});
+      }
+      // The list knows its page size even when empty (scrollChat uses it).
+      if (count == 0) out.push_back(Button{Rect{c.x, top, 0, 0}, Btn::Row0});
       break;
     }
     case Screen::Quiz: {
@@ -1255,8 +1458,28 @@ const char* MaatjeActivity::buttonLabel(const Btn id) const {
       return tr(STR_MAATJE_RETRY);
     case Btn::Sound:
       return store_.sound ? tr(STR_MAATJE_SOUND_ON) : tr(STR_MAATJE_SOUND_OFF);
-    case Btn::Clear:
-      return clearArmed_ ? tr(STR_MAATJE_CLEAR_SURE) : tr(STR_MAATJE_CLEAR_CHAT);
+    case Btn::Chats:
+      return tr(STR_MAATJE_CHATS);
+    case Btn::NewChat:
+      return screen_ == Screen::Chats ? tr(STR_MAATJE_NEW_CHAT_LONG) : tr(STR_MAATJE_NEW_CHAT);
+    case Btn::Row0:
+    case Btn::Row1:
+    case Btn::Row2:
+    case Btn::Row3:
+    case Btn::Row4:
+    case Btn::Row5: {
+      const auto i = static_cast<size_t>(chatsFirst_ + static_cast<int>(id) - static_cast<int>(Btn::Row0));
+      return i < chatIndex_.list.size() ? chatIndex_.list[i].title.c_str() : "";
+    }
+    case Btn::Del0:
+    case Btn::Del1:
+    case Btn::Del2:
+    case Btn::Del3:
+    case Btn::Del4:
+    case Btn::Del5: {
+      const auto i = static_cast<size_t>(chatsFirst_ + static_cast<int>(id) - static_cast<int>(Btn::Del0));
+      return i < chatIndex_.list.size() && chatIndex_.list[i].id == deleteArmed_ ? tr(STR_MAATJE_DELETE_SURE) : "";
+    }
     case Btn::Theme0:
     case Btn::Theme1:
     case Btn::Theme2:
@@ -1446,8 +1669,9 @@ void MaatjeActivity::drawButton(const Button& button) const {
     inverted = i == right;
     marked = i == answered_ && i != right;  // the wrong pick gets a cross
   }
+  const bool deleteButton = button.id >= Btn::Del0 && button.id <= Btn::Del5;
   if (button.id == Btn::Next || (button.id == Btn::Talk && phase_ != Phase::Idle) ||
-      (button.id == Btn::Clear && clearArmed_)) {
+      (deleteButton && *buttonLabel(button.id) != '\0')) {
     inverted = true;
   }
 
@@ -1459,6 +1683,15 @@ void MaatjeActivity::drawButton(const Button& button) const {
   }
 
   const char* label = buttonLabel(button.id);
+  if (deleteButton && !inverted) {
+    // A bin-like cross; tapping it once turns the button into "Wis?".
+    const int s = 9;
+    const int cx = r.x + r.width / 2;
+    const int cy = r.y + r.height / 2;
+    renderer.drawLine(cx - s, cy - s, cx + s, cy + s, 3, true);
+    renderer.drawLine(cx + s, cy - s, cx - s, cy + s, 3, true);
+    return;
+  }
   if (isTile) {
     const int lh = renderer.getLineHeight(kButtonFont);
     const int iconSize = std::min(r.width / 2, r.height - lh - 30);
@@ -1471,7 +1704,10 @@ void MaatjeActivity::drawButton(const Button& button) const {
   }
   // One word that doesn't fit ("Raadsel" on a quarter-width button) drops to
   // the small font rather than being cut off.
-  int font = button.id == Btn::Sound || button.id == Btn::Clear ? kSmallFont : kButtonFont;
+  int font = button.id == Btn::Sound || button.id == Btn::Chats || deleteButton ||
+                     (button.id == Btn::NewChat && screen_ == Screen::Chat)
+                 ? kSmallFont
+                 : kButtonFont;
   if (std::string(label).find(' ') == std::string::npos) {
     for (const int smaller : {kSmallFont, kLabelFont}) {
       if (renderer.getTextWidth(font, label, EpdFontFamily::BOLD) <= r.width - 16) break;
@@ -1627,52 +1863,148 @@ void MaatjeActivity::drawHome(const std::vector<Button>& buttons) const {
 }
 
 void MaatjeActivity::drawChat(const Rect& area) {
-  struct Row {
-    std::string text;
-    bool label;
-    bool child;
-  };
-  std::vector<Row> rows;
-  for (const ChatLine& line : chat_) {
-    if (!rows.empty()) rows.push_back(Row{std::string(), false, line.fromChild});
-    rows.push_back(Row{line.fromChild ? tr(STR_MAATJE_YOU) : speakerName(), true, line.fromChild});
-    for (std::string& wrapped : renderer.wrappedText(kBodyFont, line.text.c_str(), area.width - 16, 60)) {
-      rows.push_back(Row{std::move(wrapped), false, line.fromChild});
-    }
-  }
   if (phase_ != Phase::Idle) {
     drawBusy(area);
     return;
   }
-  if (rows.empty()) {
+  if (chat_.empty()) {
     drawMascot(area.x + area.width / 2, area.y + area.height / 3, 50, true);
     drawWrapped(kBigFont, Rect{area.x + 20, area.y + area.height / 3 + 70, area.width - 40, area.height / 2},
                 tr(STR_MAATJE_CHAT_EMPTY), true, 4);
     return;
   }
-  const int bodyH = renderer.getLineHeight(kBodyFont);
-  const int labelH = renderer.getLineHeight(kLabelFont) + 2;
-  chatRows_ = std::max(1, area.height / bodyH);
-  const int total = static_cast<int>(rows.size());
-  chatScroll_ = std::min(chatScroll_, std::max(0, total - chatRows_));
+
+  // Speech bubbles, like a messaging app: the pet on the left in an outlined
+  // bubble under its name, the child on the right in a black one.
+  constexpr int kPadX = 12;
+  constexpr int kPadY = 8;
+  constexpr int kRadius = 14;
+  constexpr int kBubbleGap = 10;
+  constexpr int kScrollBar = 10;  // kept free on the right for the scroll bar
+  const int lh = renderer.getLineHeight(kChatFont);
+  const int nameH = renderer.getLineHeight(kLabelFont) + 4;
+  const int width = area.width - kScrollBar;
+  const int maxText = width * 82 / 100 - 2 * kPadX;
+
+  struct Bubble {
+    bool child;
+    bool named;  // the pet's name sits above it
+    std::vector<std::string> lines;  // "" = a paragraph break
+    int textWidth;
+    int top;  // from the top of the whole conversation
+    int height;
+  };
+  std::vector<Bubble> bubbles;
+  bubbles.reserve(chat_.size());
+  int total = 0;
+  for (size_t i = 0; i < chat_.size(); ++i) {
+    const ChatLine& line = chat_[i];
+    Bubble b{line.fromChild, !line.fromChild && (i == 0 || chat_[i - 1].fromChild), {}, 0, 0, 0};
+    // Paragraph by paragraph, so line breaks (a riddle's answer) survive.
+    size_t pos = 0;
+    while (pos <= line.text.size()) {
+      size_t nl = line.text.find('\n', pos);
+      if (nl == std::string::npos) nl = line.text.size();
+      const std::string paragraph = line.text.substr(pos, nl - pos);
+      if (paragraph.find_first_not_of(" \r\t") == std::string::npos) {
+        if (!b.lines.empty() && !b.lines.back().empty()) b.lines.emplace_back();
+      } else {
+        for (std::string& wrapped : renderer.wrappedText(kChatFont, paragraph.c_str(), maxText, 40)) {
+          b.textWidth = std::max(b.textWidth, renderer.getTextWidth(kChatFont, wrapped.c_str()));
+          b.lines.push_back(std::move(wrapped));
+        }
+      }
+      if (nl >= line.text.size()) break;
+      pos = nl + 1;
+    }
+    while (!b.lines.empty() && b.lines.back().empty()) b.lines.pop_back();
+    if (b.lines.empty()) continue;
+    int textH = 0;
+    for (const std::string& l : b.lines) textH += l.empty() ? lh / 2 : lh;
+    if (!bubbles.empty()) total += kBubbleGap + (bubbles.back().child != b.child ? 4 : 0);
+    if (b.named) total += nameH;
+    b.top = total;
+    b.height = textH + 2 * kPadY;
+    total += b.height;
+    bubbles.push_back(std::move(b));
+  }
+
+  chatPage_ = std::max(lh, area.height - 2 * lh);
+  chatScroll_ = std::min(chatScroll_, std::max(0, total - area.height));
+  // Bottom of the conversation sits at the bottom of the area, scrolled up by chatScroll_.
+  const int origin = area.y + area.height + chatScroll_ - total;
   const GfxRenderer::ClipScope clip(renderer, area.x, area.y, area.width, area.height);
-  int y = area.y + area.height;
-  for (int i = total - 1 - chatScroll_; i >= 0; --i) {
-    const Row& row = rows[static_cast<size_t>(i)];
-    const int h = row.label ? labelH : bodyH;
-    y -= h;
-    if (y < area.y) break;
-    if (row.text.empty()) continue;
-    const int x = area.x + (row.child ? 16 : 0);  // the child's lines sit indented
-    if (row.label) {
-      renderer.drawText(kLabelFont, x, y, row.text.c_str(), true, EpdFontFamily::BOLD);
+  for (const Bubble& b : bubbles) {
+    const int y = origin + b.top;
+    if (y > area.y + area.height || y + b.height < area.y - nameH) continue;
+    const int w = std::max(b.textWidth + 2 * kPadX, 2 * kRadius + 8);
+    const int x = b.child ? area.x + width - w : area.x;
+    if (b.named) renderer.drawText(kLabelFont, x + 4, y - nameH, speakerName(), true, EpdFontFamily::BOLD);
+    if (b.child) {
+      // The corner nearest the speaker stays square, like a speech-bubble tail.
+      renderer.fillRoundedRect(x, y, w, b.height, kRadius, true, true, true, false, Color::Black);
     } else {
-      renderer.drawText(kBodyFont, x, y, row.text.c_str(), true,
-                        row.child ? EpdFontFamily::ITALIC : EpdFontFamily::REGULAR);
+      renderer.fillRoundedRect(x, y, w, b.height, kRadius, true, true, false, true, Color::White);
+      renderer.drawRoundedRect(x, y, w, b.height, 2, kRadius, true, true, false, true, true);
+    }
+    int ty = y + kPadY;
+    for (const std::string& l : b.lines) {
+      if (l.empty()) {
+        ty += lh / 2;
+        continue;
+      }
+      renderer.drawText(kChatFont, x + kPadX, ty, l.c_str(), !b.child);
+      ty += lh;
     }
   }
-  if (total > chatRows_) {
-    GUI.drawSideScrollBar(renderer, area, total, std::max(0, total - chatRows_ - chatScroll_), chatRows_);
+  if (total > area.height) {
+    GUI.drawSideScrollBar(renderer, area, total, std::max(0, total - area.height - chatScroll_), area.height);
+  }
+}
+
+void MaatjeActivity::drawChatList(const std::vector<Button>& buttons) const {
+  const Rect c = contentRect();
+  const int count = static_cast<int>(chatIndex_.list.size());
+  int lastBottom = c.y + 54;
+  for (const Button& button : buttons) {
+    if (button.id == Btn::NewChat || (button.id >= Btn::Del0 && button.id <= Btn::Del5)) {
+      drawButton(button);
+      continue;
+    }
+    if (button.id < Btn::Row0 || button.id > Btn::Row5 || button.rect.width == 0) continue;
+    const auto i = static_cast<size_t>(chatsFirst_ + static_cast<int>(button.id) - static_cast<int>(Btn::Row0));
+    if (i >= chatIndex_.list.size()) continue;
+    const auto& summary = chatIndex_.list[i];
+    const Rect& r = button.rect;
+    const bool open = summary.id == chatIndex_.current;
+    renderer.fillRoundedRect(r.x, r.y, r.width, r.height, 12, Color::White);
+    renderer.drawRoundedRect(r.x, r.y, r.width, r.height, open ? 3 : 1, 12, true);
+    if (open) renderer.fillRect(r.x + 6, r.y + 10, 6, r.height - 20, true);  // marks the open conversation
+    const int tx = r.x + 22;
+    const int tw = r.width - 22 - 12;
+    const std::string title =
+        renderer.truncatedText(kBodyFont, summary.title.empty() ? "..." : summary.title.c_str(), tw, EpdFontFamily::BOLD);
+    renderer.drawText(kBodyFont, tx, r.y + 8, title.c_str(), true, EpdFontFamily::BOLD);
+    char sub[64];
+    snprintf(sub, sizeof(sub), tr(STR_MAATJE_CHAT_COUNT), static_cast<int>(summary.count));
+    std::string line = sub;
+    if (open) {
+      line += " - ";
+      line += tr(STR_MAATJE_CHAT_OPEN);
+    }
+    renderer.drawText(kSmallFont, tx, r.y + r.height - renderer.getLineHeight(kSmallFont) - 8, line.c_str());
+    lastBottom = r.y + r.height;
+  }
+  if (count == 0) {
+    drawWrapped(kBodyFont, Rect{c.x + 20, c.y + 120, c.width - 40, 120}, tr(STR_MAATJE_CHATS_EMPTY), true, 3);
+    return;
+  }
+  const int rows = chatListRows();
+  if (count > rows) {
+    char pager[48];
+    snprintf(pager, sizeof(pager), tr(STR_MAATJE_CHATS_PAGE), chatsFirst_ + 1, std::min(count, chatsFirst_ + rows),
+             count);
+    drawWrapped(kSmallFont, Rect{c.x, lastBottom + 8, c.width, 24}, pager, true, 1);
   }
 }
 
@@ -1779,6 +2111,7 @@ void MaatjeActivity::render(RenderLock&&) {
   const char* title = speakerName();
   if (screen_ == Screen::Quiz || screen_ == Screen::QuizDone) title = I18N.get(topicName(topic_));
   if (screen_ == Screen::Story || screen_ == Screen::StoryPick) title = tr(STR_MAATJE_STORY);
+  if (screen_ == Screen::Chats) title = tr(STR_MAATJE_CHATS);
   GUI.drawHeader(renderer, header, title, subtitle);
 
   if (phase_ == Phase::Idle && !error_.empty() && screen_ != Screen::Chat && screen_ != Screen::Home) {
@@ -1795,8 +2128,8 @@ void MaatjeActivity::render(RenderLock&&) {
         int top = content.y + content.height;
         int chatY = content.y;
         for (const Button& b : buttons) {
-          if (b.id == Btn::Clear) {
-            chatY = b.rect.y + b.rect.height + kGap;
+          if (b.id == Btn::Chats || b.id == Btn::NewChat) {
+            chatY = std::max(chatY, b.rect.y + b.rect.height + kGap);
           } else {
             top = std::min(top, b.rect.y);
           }
@@ -1805,6 +2138,9 @@ void MaatjeActivity::render(RenderLock&&) {
         for (const Button& button : buttons) drawButton(button);
         break;
       }
+      case Screen::Chats:
+        drawChatList(buttons);
+        break;
       case Screen::Quiz:
         drawQuiz(content);
         for (const Button& button : buttons) drawButton(button);

@@ -3,6 +3,15 @@
 Releases are published from tags `v<version>` (see `docs/releases.md`). The
 section for a tag becomes its GitHub release notes.
 
+## v1.0.1
+
+- Chat looks like a messaging app: speech bubbles in a bigger font, the pet on the left and the
+  child on the right, with line breaks kept.
+- Conversations: a Gesprekken list keeps up to 12 chats, titled by the child's first question.
+  Start a new one, go back to an old one, or delete one.
+- Faster replies: the connection to Gemini stays open between chat turns, so a reply no longer
+  waits for a new secure connection each time.
+
 ## v1.0.0
 
 First public release of the pet firmware.
