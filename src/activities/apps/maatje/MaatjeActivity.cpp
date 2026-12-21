@@ -327,6 +327,8 @@ void MaatjeActivity::beginPushToTalk() {
 
 void MaatjeActivity::onExit() {
   releaseWork();
+  // The kept-open Gemini connection holds ~50 KB of TLS buffers: give them back.
+  applab::dropGeminiConnection();
   phase_ = Phase::Idle;
   // A pet visit leaves Wi-Fi on for the next one; the pet keeps it while the
   // device is awake and deep sleep turns it off.
@@ -1944,8 +1946,8 @@ void MaatjeActivity::drawChat(const Rect& area) {
       // The corner nearest the speaker stays square, like a speech-bubble tail.
       renderer.fillRoundedRect(x, y, w, b.height, kRadius, true, true, true, false, Color::Black);
     } else {
-      renderer.fillRoundedRect(x, y, w, b.height, kRadius, true, true, false, true, Color::White);
-      renderer.drawRoundedRect(x, y, w, b.height, 2, kRadius, true, true, false, true, true);
+      renderer.fillRoundedRect(x, y, w, b.height, kRadius, Color::White);
+      renderer.drawRoundedRect(x, y, w, b.height, 2, kRadius, true);
     }
     int ty = y + kPadY;
     for (const std::string& l : b.lines) {
@@ -1984,7 +1986,11 @@ void MaatjeActivity::drawChatList(const std::vector<Button>& buttons) const {
     const int tw = r.width - 22 - 12;
     const std::string title =
         renderer.truncatedText(kBodyFont, summary.title.empty() ? "..." : summary.title.c_str(), tw, EpdFontFamily::BOLD);
-    renderer.drawText(kBodyFont, tx, r.y + 8, title.c_str(), true, EpdFontFamily::BOLD);
+    // Title and the line under it, centred together in the row.
+    const int titleH = renderer.getLineHeight(kBodyFont);
+    const int subH = renderer.getLineHeight(kSmallFont);
+    const int ty = r.y + (r.height - titleH - subH - 2) / 2;
+    renderer.drawText(kBodyFont, tx, ty, title.c_str(), true, EpdFontFamily::BOLD);
     char sub[64];
     snprintf(sub, sizeof(sub), tr(STR_MAATJE_CHAT_COUNT), static_cast<int>(summary.count));
     std::string line = sub;
@@ -1992,7 +1998,7 @@ void MaatjeActivity::drawChatList(const std::vector<Button>& buttons) const {
       line += " - ";
       line += tr(STR_MAATJE_CHAT_OPEN);
     }
-    renderer.drawText(kSmallFont, tx, r.y + r.height - renderer.getLineHeight(kSmallFont) - 8, line.c_str());
+    renderer.drawText(kSmallFont, tx, ty + titleH + 2, line.c_str());
     lastBottom = r.y + r.height;
   }
   if (count == 0) {

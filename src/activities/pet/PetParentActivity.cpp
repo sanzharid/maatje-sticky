@@ -331,6 +331,13 @@ void PetParentActivity::render(RenderLock&&) {
   snprintf(line, sizeof(line), tr(STR_PET_PARENT_BATTERY), static_cast<unsigned>(powerManager.getBatteryPercentage()),
            CROSSPOINT_VERSION);
   renderer.drawText(kSmallFont, kMargin, y, line);
+  const petota::Status ota = petota::status();
+  if (ota.state == petota::State::Failed && ota.error && *ota.error) {
+    // Why the online update failed, so a parent can pass it on.
+    y += lh + 4;
+    snprintf(line, sizeof(line), tr(STR_PET_OTA_ERROR), ota.error);
+    renderer.drawText(kSmallFont, kMargin, y, line);
+  }
   (void)w;
   renderer.displayBuffer(HalDisplay::HALF_REFRESH);
 }

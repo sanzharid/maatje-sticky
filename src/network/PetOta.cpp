@@ -32,6 +32,8 @@ namespace {
 
 constexpr const char* kLatestUrl = "https://api.github.com/repos/" PET_OTA_REPO "/releases/latest";
 constexpr const char* kUserAgent = "StickyDragon-OTA/" CROSSPOINT_VERSION;
+// The project name in the app header of firmware built by the release workflow.
+constexpr const char* kReleaseProject = "maatje-sticky";
 // TLS with certificate checks runs deep (see GeminiJob).
 constexpr uint32_t kTaskStackBytes = 20 * 1024;
 constexpr int kTimeoutMs = 30000;
@@ -157,7 +159,13 @@ void installTask(void*) {
     if (esp_https_ota_get_img_desc(handle, &incoming) == ESP_OK) {
       const esp_app_desc_t* running = esp_app_get_description();
       LOG_INF("OTA", "Image: project %s, version %s", incoming.project_name, incoming.version);
-      if (std::strncmp(incoming.project_name, running->project_name, sizeof(incoming.project_name)) != 0) {
+      // The project name comes from the folder the firmware was built in:
+      // release builds say "maatje-sticky", a local build says whatever its
+      // checkout is called. Accept a release, or the same build as running.
+      const bool release = std::strncmp(incoming.project_name, kReleaseProject, sizeof(incoming.project_name)) == 0;
+      const bool same = std::strncmp(incoming.project_name, running->project_name, sizeof(incoming.project_name)) == 0;
+      if (!release && !same) {
+        LOG_ERR("OTA", "Image is project %s, running %s", incoming.project_name, running->project_name);
         error = "not a firmware for this device";
       }
     }

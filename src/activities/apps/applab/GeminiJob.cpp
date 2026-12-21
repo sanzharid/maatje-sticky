@@ -249,6 +249,14 @@ void geminiTask(void* param) {
 
 }  // namespace
 
+void dropGeminiConnection() {
+  bool expected = false;
+  if (!sharedBusy.compare_exchange_strong(expected, true)) return;
+  if (shared.client) LOG_INF("APPLAB", "Closing the kept Gemini connection");
+  dropShared();
+  sharedBusy.store(false);
+}
+
 GeminiJob* GeminiJob::create() { return new (std::nothrow) GeminiJob(); }
 
 void GeminiJob::release() {
